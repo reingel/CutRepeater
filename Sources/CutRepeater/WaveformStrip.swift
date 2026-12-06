@@ -2,7 +2,8 @@ import SwiftUI
 
 /// The audio waveform for the time slice t0...t1, drawn from the samples so it keeps the shape of
 /// the signal at any zoom:
-/// - several samples per point column: a bar from the lowest to the highest sample in the column;
+/// - several samples per point column: a bar from the lowest to the highest sample in the column
+///   (read from the envelope's min/max levels, so the cost follows the width, not the duration);
 /// - fewer: a line through the samples themselves.
 /// Heights use a signed square root so quiet speech is still visible next to loud parts.
 /// Parts quieter than the silence threshold are drawn grey, so the pauses the splitter looks for
@@ -63,20 +64,15 @@ struct WaveformStrip: View, Equatable {
                 let a = max(first, Int(t0 * rate + Double(c) * perColumn))
                 let b = min(last + 1, max(a + 1, Int(t0 * rate + Double(c + 1) * perColumn)))
                 guard a < samples.count, a < b else { break }
-                var lo = samples[a], hi = samples[a]
-                for i in a..<b {
-                    let v = samples[i]
-                    if v < lo { lo = v } else if v > hi { hi = v }
-                }
+                let (lo, hi) = env.range(a, b)
                 let top = y(hi), bottom = y(lo)
                 let rect = CGRect(x: CGFloat(c), y: min(top, mid - 0.5), width: 1,
                                   height: max(bottom, mid + 0.5) - min(top, mid - 0.5))
                 // Grey only when the whole column is quiet.
-                var quiet = true
-                var h = a / Envelope.hopSamples
-                while quiet, h * Envelope.hopSamples < b {
-                    if !silent(h * Envelope.hopSamples) { quiet = false }
-                    h += 1
+                var quiet = threshold != nil
+                if let threshold {
+                    let hops = (a / Envelope.hopSamples)..<min(env.count, (b - 1) / Envelope.hopSamples + 1)
+                    for h in hops where env.db[h] >= threshold { quiet = false; break }
                 }
                 if quiet { silence.addRect(rect) } else { speech.addRect(rect) }
             }

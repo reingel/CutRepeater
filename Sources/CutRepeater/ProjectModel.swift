@@ -13,7 +13,7 @@ struct TimedFrame {
 final class ProjectModel {
     // Source
     private(set) var mediaURL: URL?
-    private(set) var info: MediaInfo?
+    private(set) var info: MediaInfo? { didSet { updateBounds() } }
     private(set) var envelope: Envelope?
     private(set) var frames: [TimedFrame] = []
     /// From an .srt file next to the media, if there is one.
@@ -24,6 +24,7 @@ final class ProjectModel {
     private(set) var cuts: [Double] = [] {
         didSet {
             playback.cuts = cuts
+            updateBounds()
             // Edits adjust `skipped` first; this only guards against a mismatch.
             if skipped.count != cuts.count + 1 {
                 skipped = Array((skipped + Array(repeating: false, count: cuts.count + 1)).prefix(cuts.count + 1))
@@ -305,9 +306,36 @@ final class ProjectModel {
 
     // MARK: Sentences
 
+    /// Sentence boundaries including the start and end of the file: sentence i is
+    /// bounds[i]..<bounds[i + 1]. Kept up to date with `cuts`.
+    private(set) var bounds: [Double] = [0, 0.001]
+    /// A typical short sentence length (5th percentile, at least 1 s): the timeline gives
+    /// sentences this long room for their number.
+    private(set) var shortSentence: Double = 1
+
+    private func updateBounds() {
+        let end = max(duration, 0.001)
+        bounds = [0.0] + cuts + [end]
+        let lengths = zip(bounds, bounds.dropFirst()).map { $1 - $0 }.sorted()
+        shortSentence = max(lengths.isEmpty ? end : lengths[lengths.count / 20], 1.0)
+    }
+
     /// Index of the sentence containing `time` (a boundary belongs to the sentence it starts).
     func segmentIndex(at time: Double) -> Int {
-        cuts.firstIndex(where: { time < $0 }) ?? cuts.count
+        // First cut after `time` (binary search).
+        var lo = 0, hi = cuts.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cuts[mid] <= time { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    /// Sentences overlapping t0..<t1.
+    func segments(in t0: Double, _ t1: Double) -> Range<Int> {
+        let first = segmentIndex(at: t0)
+        let last = t1 >= duration ? cuts.count : segmentIndex(at: max(t0, t1 - 1e-9))
+        return first..<(max(first, last) + 1)
     }
 
     func segmentStart(_ i: Int) -> Double { i <= 0 ? 0 : cuts[min(i, cuts.count) - 1] }
