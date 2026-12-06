@@ -1,0 +1,615 @@
+import AppKit
+import SwiftUI
+
+struct ContentView: View {
+    @ViewState private var model = ProjectModel()
+    @ViewState private var keyMonitor: Any?
+    @ViewState private var wheelMonitor: Any?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidePanel
+                .frame(width: 240)
+            Divider()
+            VStack(spacing: 0) {
+                // The main area takes whatever height the (possibly multi-row) timeline leaves.
+                mainArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minHeight: 160)
+                Divider()
+                if model.info != nil {
+                    TimelineView(model: model, zoom: model.zoom)
+                        .background(FrameReporter { model.timelineFrame = $0 })
+                        .padding(.horizontal, 8)
+                        .padding(.top, 6)
+                }
+                statusBar
+            }
+        }
+        .frame(minWidth: 980, minHeight: 600)
+        .navigationTitle(model.mediaURL?.lastPathComponent ?? "CutRepeater")
+        .alert("오류", isPresented: Binding(get: { model.errorMessage != nil },
+                                           set: { if !$0 { model.errorMessage = nil } })) {
+            Button("확인") { model.errorMessage = nil }
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+        .onAppear {
+            installKeyMonitor()
+            // CUTREPEATER_OPEN=<file> opens a file at launch. (A plain path argument would make
+            // AppKit treat it as a document and skip creating the main window.)
+            let env = ProcessInfo.processInfo.environment
+            if let z = env["CUTREPEATER_ZOOM"].flatMap(Double.init) { model.setZoom(z) }  // dev
+            if env["CUTREPEATER_OPEN"] == nil {
+                model.openLastFile()  // continue where the last session left off
+            }
+            if let path = env["CUTREPEATER_OPEN"] {
+                model.open(URL(fileURLWithPath: path))
+                // dev: CUTREPEATER_REPEAT=1|0 sets the mode, CUTREPEATER_PLAY=<n> plays sentence n once loaded.
+                Task {
+                    while model.envelope == nil || !model.playback.isReady {
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                    if let r = env["CUTREPEATER_REPEAT"] { model.repeatMode = r == "1" }
+                    if let n = env["CUTREPEATER_PLAY"].flatMap(Int.init) {
+                        model.goToSegment(n - 1)  // plays
+                    }
+                    // dev: CUTREPEATER_NAV="1,-1" = ↓, ↑ (one per second), printing the sentence reached.
+                    for step in (env["CUTREPEATER_NAV"] ?? "").split(separator: ",").compactMap({ Int($0) }) {
+                        try? await Task.sleep(for: .seconds(1))
+                        model.goToSegment(offset: step)
+                        try? await Task.sleep(for: .milliseconds(200))
+                        print("nav \(step) → sentence \(model.currentSegment + 1)"); fflush(stdout)
+                    }
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            model.flushSave()
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first(where: {
+                MediaService.supportedExtensions.contains($0.pathExtension.lowercased())
+            }) else { return false }
+            model.open(url)
+            return true
+        }
+        .onDisappear {
+            model.flushSave()
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) }
+        }
+    }
+
+    // MARK: Main area
+
+    @ViewBuilder
+    private var mainArea: some View {
+        ZStack {
+            Color.black
+            if model.info == nil {
+                if model.mediaURL == nil && !model.isBusy {
+                    VStack(spacing: 10) {
+                        Image(systemName: "waveform").font(.system(size: 48))
+                        Text("Open 버튼(⌘O)으로 영상(.mp4) 또는 음성(.mp3) 파일을 열거나 창에 끌어다 놓으세요")
+                        Text("쉼(무음)을 찾아 문장 단위로 나누고, 반복 재생으로 한 문장씩 들을 수 있습니다")
+                            .font(.callout)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            } else if model.hasVideo {
+                if model.playback.isReady {
+                    PlayerView(player: model.playback.player)
+                        .overlay(alignment: .bottom) {
+                            if model.showSubtitles, let subtitles = model.subtitles {
+                                SubtitleText(subtitles: subtitles, playback: model.playback, size: 22)
+                                    .padding(.horizontal, 30)
+                                    .padding(.bottom, 48)  // above the playback badge
+                            }
+                        }
+                } else if let image = model.nearestFrame(to: model.playback.currentTime) {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                }
+            } else {
+                SentencePanel(model: model, playback: model.playback)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 20)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if model.info != nil {
+                PlaybackBadge(model: model, playback: model.playback).padding(10)
+            }
+        }
+    }
+
+    // MARK: Side panel
+
+    private var sidePanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(spacing: 8) {
+                PanelButton(title: "Open", subtitle: "영상·음성 열기", systemImage: "folder", shortcut: "⌘O") {
+                    model.chooseFile()
+                }
+                .keyboardShortcut("o")
+
+                PanelButton(title: "Split", subtitle: "문장 단위로 다시 나누기", systemImage: "scissors",
+                            shortcut: "⌘K") {
+                    model.resplit()
+                }
+                .keyboardShortcut("k")
+                .disabled(model.envelope == nil)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("재생 모드").font(.callout.weight(.medium))
+                Picker("재생 모드", selection: Binding(get: { model.repeatMode },
+                                                    set: { model.repeatMode = $0 })) {
+                    Text("연속 재생").tag(false)
+                    Text("반복 재생").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .help("M 키로 바꿉니다. 반복 재생은 구분선에서 멈추고 그 문장의 처음으로 돌아갑니다.")
+                Text(model.repeatMode ? "구분선에서 멈추고 문장 처음으로 돌아갑니다" : "구분선을 무시하고 계속 재생합니다")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("문장 나누기").font(.callout.weight(.medium))
+                ParamSlider(title: "무음 기준", value: $model.params.thresholdOffset, range: 4...30, step: 1,
+                            format: { "+\(Int($0)) dB" },
+                            help: "잡음 수준보다 이만큼 작은 소리까지 쉼으로 봅니다. 높이면 문장이 더 잘게 나뉩니다.",
+                            onCommit: autoSplit)
+                ParamSlider(title: "최소 쉼", value: $model.params.minSilence, range: 0.15...1.0, step: 0.05,
+                            format: { String(format: "%.2f초", $0) },
+                            help: "이보다 긴 쉼에서 문장을 나눕니다.", onCommit: autoSplit)
+                ParamSlider(title: "최소 문장", value: $model.params.minSentence, range: 0.5...4, step: 0.25,
+                            format: { String(format: "%.2f초", $0) },
+                            help: "이보다 짧은 문장은 이웃 문장과 합칩니다.", onCommit: autoSplit)
+                ParamSlider(title: "최대 문장", value: $model.params.maxSentence, range: 5...30, step: 1,
+                            format: { String(format: "%.0f초", $0) },
+                            help: "이보다 긴 문장은 그 안의 가장 긴 쉼에서 한 번 더 나눕니다.", onCommit: autoSplit)
+                if model.subtitles != nil {
+                    Toggle(isOn: Binding(get: { model.params.useSubtitles },
+                                         set: { model.params.useSubtitles = $0; autoSplit() })) {
+                        Text("자막(.srt) 경계도 구분선으로").font(.caption)
+                    }
+                    .toggleStyle(.checkbox)
+                    .help("자막과 자막 사이에도 구분선을 넣습니다. 위치는 근처의 쉼에 맞춥니다.")
+                }
+            }
+            .disabled(model.envelope == nil)
+
+            Divider()
+
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("도움말").font(.callout.weight(.medium))
+                    ForEach(Self.helpSections, id: \.title) { section in
+                        Divider().padding(.top, 6)
+                        Text(section.title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.top, 2)
+                        ForEach(section.items, id: \.0) { key, text in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(key)
+                                    .font(.caption.monospaced().weight(.semibold))
+                                    .frame(width: 78, alignment: .leading)
+                                Text(text)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollIndicators(.never)
+        }
+        .padding(14)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(.background.secondary)
+    }
+
+    /// Re-split after a slider is released, unless boundaries were edited by hand (then ⌘K asks first).
+    private func autoSplit() {
+        if model.edited {
+            model.infoMessage = "손으로 고친 구분선이 있어 자동으로 다시 나누지 않았습니다. Split(⌘K)을 누르세요."
+        } else {
+            model.resplit()
+        }
+    }
+
+    private static let helpSections: [(title: String, items: [(String, String)])] = [
+        ("파일", [
+            ("⌘O", "열기 (끌어다 놓기도 가능)"),
+            ("⌘K", "문장 다시 나누기 (Split)"),
+        ]),
+        ("재생", [
+            ("Space", "재생 / 정지"),
+            ("M", "연속 ↔ 반복 재생"),
+            ("1 / 2", "연속 / 반복 재생"),
+            ("S", "현재 문장 처음부터 재생"),
+            ("↑ / ↓, A / D", "이전 / 다음 문장 재생"),
+            ("번호 클릭", "그 문장 재생"),
+            ("V", "자막 보기 / 숨기기 (.srt가 있을 때)"),
+            ("X", "현재 문장 미재생 표시 / 해제 (반복 재생의 ↑↓·A/D가 건너뜀)"),
+        ]),
+        ("커서", [
+            ("드래그", "커서 이동"),
+            ("← / →", "커서 미세 이동 (1프레임 · 0.01초)"),
+            ("⌘ + ← / →", "커서 1초 이동"),
+            ("⌘ + 휠, 핀치", "타임라인 확대 / 축소"),
+            ("⇧ + ← / →", "이전 / 다음 구분선부터 재생 (선택)"),
+        ]),
+        ("구분선", [
+            ("클릭(선)", "구분선 선택"),
+            ("⌥ + 드래그", "구분선 이동"),
+            ("⌥ + ← / →", "선택한 구분선 미세 이동"),
+            ("C", "커서 위치에 구분선 추가"),
+            ("더블클릭", "그 위치에 구분선 추가"),
+            ("Delete", "선택한 구분선 삭제"),
+        ]),
+    ]
+
+    // MARK: Status bar
+
+    private var statusBar: some View {
+        HStack(spacing: 10) {
+            if let busy = model.busy {
+                ProgressView().controlSize(.small)
+                Text(busy)
+                if let p = model.progress {
+                    ProgressView(value: p).frame(width: 160)
+                    Text("\(Int(p * 100))%").monospacedDigit()
+                }
+                Button("취소") { model.cancel() }.controlSize(.small)
+            } else if let message = model.infoMessage {
+                Text(message).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
+            }
+            Spacer()
+            if model.info != nil {
+                HStack(spacing: 4) {
+                    Text("타임라인 확대").foregroundStyle(.secondary)
+                    Button { model.zoom(steps: -1) } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.zoom <= ProjectModel.zoomRange.lowerBound)
+                    .help("타임라인 축소")
+                    Slider(value: Binding(get: { model.zoom }, set: { model.setZoom($0) }),
+                           in: ProjectModel.zoomRange, step: 1)
+                        .frame(width: 70)
+                    Text("\(Int(model.zoom))×").monospacedDigit().frame(width: 22, alignment: .leading)
+                        .help("타임라인을 더 많은 줄로 펼쳐 구분선·커서를 더 세밀하게 다룹니다. 타임라인 위에서 ⌘ + 마우스 휠로도 조절합니다.")
+                    Button { model.zoom(steps: 1) } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.zoom >= ProjectModel.zoomRange.upperBound)
+                    .help("타임라인 확대")
+                }
+                .foregroundStyle(.secondary)
+                Text(model.skippedCount == 0 ? "문장 \(model.sentenceCount)개"
+                     : "문장 \(model.sentenceCount)개 · 미재생 \(model.skippedCount)개").monospacedDigit()
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+    }
+
+    // MARK: Keyboard
+
+    /// A local monitor works regardless of which control has focus (toolbar buttons, sliders, ...).
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        let model = model
+        // ⌘ + wheel or pinch over the timeline zooms it; a plain wheel scrolls the rows as usual.
+        // Zoom moves in whole levels: one per wheel notch; trackpad scrolling and pinching
+        // accumulate until they amount to a level.
+        let gesture = ZoomAccumulator()
+        wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { event in
+            let point = event.locationInWindow
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // Read only what this event type has: e.g. `magnification` on a wheel event throws,
+            // and AppKit then drops the event (no scrolling at all).
+            let steps: Int?
+            if event.type == .magnify {
+                steps = gesture.add(event.magnification, per: 0.25, phase: event.phase)
+            } else if flags.contains(.command) {
+                let dy = event.scrollingDeltaY
+                if event.hasPreciseScrollingDeltas {
+                    steps = gesture.add(dy, per: 40, phase: event.phase)
+                } else {
+                    steps = dy > 0 ? 1 : dy < 0 ? -1 : 0
+                }
+            } else {
+                steps = nil
+            }
+            guard let steps else { return event }
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                guard model.info != nil, model.timelineFrame.contains(point) else { return false }
+                if steps != 0 { model.zoom(steps: steps) }
+                return true
+            }
+            return handled ? nil : event
+        }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let keyCode = event.keyCode
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let handled = MainActor.assumeIsolated {
+                Self.handleKey(keyCode: keyCode, flags: flags, model: model)
+            }
+            return handled ? nil : event
+        }
+    }
+
+    /// Returns true when the key was consumed. Letters are matched by key code so they work
+    /// whatever the input source (e.g. Korean).
+    @MainActor
+    private static func handleKey(keyCode: UInt16, flags: NSEvent.ModifierFlags, model: ProjectModel) -> Bool {
+        if NSApp.keyWindow?.firstResponder is NSText { return false }  // typing in a text field
+        if NSApp.modalWindow != nil || model.info == nil { return false }
+        let mods = flags.subtracting([.numericPad, .function])  // arrow keys carry these
+        let used = [NSEvent.ModifierFlags.shift, .command, .option].filter { mods.contains($0) }
+        guard mods.isSubset(of: [.shift, .command, .option]), used.count <= 1 else { return false }
+        let shift = mods.contains(.shift)
+        if keyCode == 123 || keyCode == 124 {  // left / right
+            let dir = keyCode == 123 ? -1 : 1
+            if mods.contains(.option) {
+                model.nudgeCut(steps: dir)
+            } else if mods.contains(.command) {
+                model.playback.jump(by: Double(dir))  // 1 second
+            } else if shift {
+                model.jumpToCut(forward: dir > 0)
+            } else {
+                model.playback.step(dir, by: model.stepDuration, frames: model.hasVideo)
+            }
+            return true
+        }
+        guard !mods.contains(.command), !mods.contains(.option), !shift else { return false }
+        switch keyCode {
+        case 49: model.playback.togglePlay()                    // space
+        case 126, 0: model.goToSegment(offset: -1)              // up, A
+        case 125, 2: model.goToSegment(offset: 1)               // down, D
+        case 1: model.replaySegment()                           // S
+        case 46: model.repeatMode.toggle()                      // M
+        case 18: model.repeatMode = false                       // 1
+        case 19: model.repeatMode = true                        // 2
+        case 8: model.addCutAtPlayhead()                        // C
+        case 9: model.showSubtitles.toggle()                    // V
+        case 7: model.toggleSkipAtPlayhead()                    // X
+        case 51, 117: model.removeSelectedCut()                 // delete, forward delete
+        default: return false
+        }
+        return true
+    }
+}
+
+/// Reports the frame of the view it backs, in window coordinates, whenever it changes.
+private struct FrameReporter: NSViewRepresentable {
+    let onChange: (CGRect) -> Void
+
+    func makeNSView(context: Context) -> ReporterView {
+        let view = ReporterView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ view: ReporterView, context: Context) {
+        view.onChange = onChange
+        view.report()
+    }
+
+    final class ReporterView: NSView {
+        var onChange: ((CGRect) -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }  // never takes mouse events
+        override func layout() {
+            super.layout()
+            report()
+        }
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            report()
+        }
+        override func setFrameOrigin(_ newOrigin: NSPoint) {
+            super.setFrameOrigin(newOrigin)
+            report()
+        }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            report()
+        }
+        func report() {
+            guard window != nil else { return }
+            onChange?(convert(bounds, to: nil))
+        }
+    }
+}
+
+/// Bottom-left status over the main area: play state, time, sentence number and mode.
+private struct PlaybackBadge: View {
+    let model: ProjectModel
+    let playback: PlaybackController
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+            Text("\(formatTime(playback.currentTime)) / \(formatTime(model.duration))")
+                .monospacedDigit()
+            Text("문장 \(playback.currentSegment + 1) / \(model.sentenceCount)")
+                .monospacedDigit()
+            Text(model.repeatMode ? "반복" : "연속")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(model.repeatMode ? Color.orange : Color.gray, in: Capsule())
+        }
+        .font(.callout)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// For audio files: the current sentence's number and its waveform, large, with the playhead.
+private struct SentencePanel: View {
+    let model: ProjectModel
+    let playback: PlaybackController
+
+    var body: some View {
+        let i = playback.currentSegment
+        let start = model.segmentStart(i), end = model.segmentEnd(i)
+        VStack(spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(i + 1)")
+                    .font(.system(size: 44, weight: .bold).monospacedDigit())
+                Text("/ \(model.sentenceCount)")
+                    .font(.title2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                if model.skipped.indices.contains(i), model.skipped[i] {
+                    Label("미재생", systemImage: "xmark")
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Color.gray, in: Capsule())
+                }
+                Spacer()
+                Text(String(format: "%@ – %@  (%.1f초)", formatTime(start), formatTime(end), end - start))
+                    .font(.title3.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.white)
+            WaveformStrip(envelope: model.envelope, t0: start, t1: max(end, start + 0.01),
+                          threshold: model.silenceThreshold)
+                .equatable()
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(alignment: .topLeading) {
+                    SentenceProgress(playback: playback, start: start, end: end)
+                }
+                .frame(maxHeight: 220)
+            if model.showSubtitles, let subtitles = model.subtitles {
+                SubtitleText(subtitles: subtitles, playback: playback, size: 26)
+                    .frame(minHeight: 80, alignment: .top)
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+}
+
+/// The subtitle cue under the playhead, centred, with a dark backing so it reads over video.
+private struct SubtitleText: View {
+    let subtitles: Subtitles
+    let playback: PlaybackController
+    let size: CGFloat
+
+    var body: some View {
+        if let cue = subtitles.cue(at: playback.currentTime) {
+            Text(cue.text)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .shadow(color: .black, radius: 2)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                .textSelection(.enabled)
+        }
+    }
+}
+
+/// The playhead within the large sentence waveform.
+private struct SentenceProgress: View {
+    let playback: PlaybackController
+    let start: Double
+    let end: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            let f = end > start ? min(max((playback.currentTime - start) / (end - start), 0), 1) : 0
+            let x = CGFloat(f) * geo.size.width
+            ZStack(alignment: .topLeading) {
+                Color.white.opacity(0.08).frame(width: x)
+                Rectangle().fill(Color.yellow).frame(width: 2).offset(x: x - 1)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// A labelled slider for one split setting; `onCommit` runs when the knob is released.
+private struct ParamSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let format: (Double) -> String
+    let help: String
+    let onCommit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(title).font(.caption)
+                Spacer()
+                Text(format(value)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Slider(value: $value, in: range, step: step) { editing in
+                if !editing { onCommit() }
+            }
+            .controlSize(.small)
+        }
+        .help(help)
+    }
+}
+
+/// Large icon button for the side panel: icon, name, description and shortcut.
+private struct PanelButton: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let shortcut: String
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.headline)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Text(shortcut)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .background(Color.primary.opacity(isEnabled ? 0.07 : 0.03), in: RoundedRectangle(cornerRadius: 8))
+        .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
+/// Adds up small trackpad deltas (pinch or ⌘-scroll) into whole zoom steps.
+private final class ZoomAccumulator: @unchecked Sendable {
+    private var total: CGFloat = 0
+
+    func add(_ delta: CGFloat, per step: CGFloat, phase: NSEvent.Phase) -> Int {
+        if phase.contains(.began) { total = 0 }
+        total += delta
+        let steps = Int(total / step)
+        total -= CGFloat(steps) * step
+        if phase.contains(.ended) || phase.contains(.cancelled) { total = 0 }
+        return steps
+    }
+}

@@ -1,0 +1,75 @@
+import Foundation
+
+struct SubtitleCue: Sendable {
+    var start: Double
+    var end: Double
+    var text: String
+}
+
+/// Subtitles from an .srt file next to the media, sorted by start time.
+struct Subtitles: Sendable {
+    let cues: [SubtitleCue]
+
+    /// `lesson.srt` or `lesson.mp4.srt` next to `lesson.mp4`, if either exists.
+    static func url(for media: URL) -> URL? {
+        let dir = media.deletingLastPathComponent()
+        let candidates = [
+            dir.appendingPathComponent(media.deletingPathExtension().lastPathComponent + ".srt"),
+            dir.appendingPathComponent(media.lastPathComponent + ".srt"),
+        ]
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    static func load(for media: URL) -> Subtitles? {
+        guard let url = url(for: media), let data = try? Data(contentsOf: url) else { return nil }
+        let text = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .utf16)
+            ?? String(decoding: data, as: UTF8.self)
+        let subtitles = parse(text)
+        return subtitles.cues.isEmpty ? nil : subtitles
+    }
+
+    static func parse(_ source: String) -> Subtitles {
+        let normalized = source
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var cues: [SubtitleCue] = []
+        for block in normalized.components(separatedBy: "\n\n") {
+            let lines = block.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+            guard let timeIndex = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
+            let parts = lines[timeIndex].components(separatedBy: "-->")
+            guard parts.count == 2, let start = time(parts[0]), let end = time(parts[1]) else { continue }
+            let text = lines[(timeIndex + 1)...]
+                .map { $0.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression) }
+                .joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { cues.append(SubtitleCue(start: start, end: end, text: text)) }
+        }
+        return Subtitles(cues: cues.sorted { $0.start < $1.start })
+    }
+
+    /// "00:01:02,345" (or with a dot) → seconds.
+    private static func time(_ s: String) -> Double? {
+        let fields = s.trimmingCharacters(in: .whitespaces)
+            .split(separator: " ").first.map(String.init)?
+            .replacingOccurrences(of: ",", with: ".")
+            .split(separator: ":") ?? []
+        guard fields.count == 3, let h = Double(fields[0]), let m = Double(fields[1]),
+              let sec = Double(fields[2]) else { return nil }
+        return h * 3600 + m * 60 + sec
+    }
+
+    /// The cue showing at time `t`, if any.
+    func cue(at t: Double) -> SubtitleCue? {
+        // Last cue starting at or before t (binary search), then check it is still on.
+        var lo = 0, hi = cues.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cues[mid].start <= t { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo > 0 else { return nil }
+        let cue = cues[lo - 1]
+        return t < cue.end ? cue : nil
+    }
+}

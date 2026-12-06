@@ -1,0 +1,106 @@
+<p align="center"><img src="Resources/AppIcon.png" width="128" alt="CutRepeater 아이콘"></p>
+
+# CutRepeater
+
+영상(.mp4)이나 음성(.mp3) 파일을 쉼(무음) 기준으로 문장 단위로 나누고, 한 문장씩 반복해 들으며 어학 학습하는 macOS 앱이다.
+
+## 요구 사항
+
+- macOS 15 이상
+- [Homebrew](https://brew.sh) `ffmpeg` (`ffprobe` 포함): `brew install ffmpeg`
+- 빌드: Xcode Command Line Tools (Xcode는 필요 없다)
+
+## 빌드와 실행
+
+```bash
+./scripts/build_app.sh      # → CutRepeater.app
+open CutRepeater.app
+```
+
+## 사용법
+
+1. **Open** (⌘O): .mp4, .mp3 등을 연다. 창에 끌어다 놓아도 된다.
+   - 음성을 분석해 쉼에서 문장 구분선(빨간 선)을 긋는다.
+   - 영상이면 위에 화면이, 아래 타임라인에 스틸 사진과 파형이 나온다.
+   - 음성이면 위에 현재 문장의 파형이 크게 나오고, 아래 타임라인에 파형이 나온다.
+2. 구분선이 마음에 들지 않으면 고친다.
+   - 왼쪽 **문장 나누기** 슬라이더를 조정하면 다시 나뉜다.
+   - 구분선을 드래그하거나 키보드로 직접 고칠 수도 있다.
+   - 파형에서 회색 부분이 쉼으로 판정된 곳이다.
+3. **재생 모드**를 고른다.
+   - **연속 재생**: 구분선을 무시하고 계속 재생한다.
+   - **반복 재생**: 구분선을 만나면 멈추고 그 문장의 처음으로 돌아간다. Space를 누를 때마다 같은 문장을 다시 듣는다. ↓ / D로 다음 문장으로 넘어가면 바로 재생된다.
+
+같은 폴더에 `<이름>.srt`(또는 `<파일 이름>.srt`) 자막이 있으면 함께 불러온다. 재생 위치의 자막이 영상 위(음성 파일이면 파형 아래)에 나오고, V 키로 보이거나 숨긴다.
+자막이 있으면 문장도 자막 단위로 나눈다("자막(.srt) 경계도 구분선으로", 기본 켬).
+- 자막과 자막 사이에 구분선을 넣는다. 위치는 근처 ±0.5초 안의 쉼 가운데로 옮긴다. 쉼이 없으면 가장 조용한 지점에 놓는다.
+- 자막 하나의 한가운데에 생긴 쉼 구분선은 뺀다. 단 "최대 문장"보다 긴 자막 안의 구분선은 남긴다.
+
+**미재생 표시(X)**: 이미 아는 문장 등을 X로 표시해 둔다.
+- 반복 재생에서 ↑/↓, A/D로 이동할 때 X 문장을 건너뛴다.
+- 연속 재생에서는 X 문장도 그대로 재생한다.
+- 번호를 클릭하면 X 문장이라도 그 문장을 재생한다.
+- 구분선을 추가하면 나뉜 두 문장이 표시를 그대로 물려받는다. 구분선을 지워 두 문장을 합치면 둘 다 X일 때만 X로 남는다. 다시 나누면 새 문장의 가운데가 X 문장 안에 있을 때 X를 유지한다.
+
+구분선, 설정, 재생 모드, 마지막 재생 위치, X 표시는 미디어 옆의 `<파일 이름>.cutrepeater.json`에 자동 저장된다. 다음에 같은 파일을 열면 이 파일에서 그대로 불러오고, 마지막 위치부터 이어서 볼 수 있다. 앱을 실행하면 마지막으로 학습한 파일을 자동으로 연다(파일이 옮겨졌거나 지워졌으면 빈 화면으로 시작).
+
+### 단축키
+
+| 분류 | 키 | 동작 |
+|---|---|---|
+| 파일 | ⌘O / ⌘K | 열기 / 문장 다시 나누기 |
+| 재생 | Space | 재생 / 정지 |
+| | M, 1 / 2 | 연속 ↔ 반복 전환, 연속 / 반복 |
+| | S | 현재 문장 처음부터 재생 |
+| | ↑ / ↓, A / D | 이전 / 다음 문장으로 가서 재생 |
+| | 번호 클릭 | 그 문장으로 가서 재생 |
+| | V | 자막 보기 / 숨기기 |
+| | X | 현재 문장 미재생 표시 / 해제 |
+| 커서 | 드래그 | 커서 이동 |
+| | ← / → | 미세 이동 (영상 1프레임, 음성 0.01초) |
+| | ⌘ + ← / → | 1초 이동 |
+| 타임라인 | ⌘ + 휠, 핀치 (타임라인 위) | 확대 / 축소 (1× ~ 4×, 휠 한 칸에 한 단계) |
+| | 🔍− / 🔍+ (오른쪽 아래) | 축소 / 확대 |
+| | ⇧ + ← / → | 이전 / 다음 구분선으로 가서 선택하고 재생 |
+| 구분선 | 클릭(선) | 구분선 선택 |
+| | ⌥ + 드래그 | 구분선 이동 |
+| | ⌥ + ← / → | 선택한 구분선 미세 이동 |
+| | C / 더블클릭 | 커서 위치 / 클릭한 위치에 구분선 추가 |
+| | Delete | 선택한 구분선 삭제 |
+
+## 동작 방식
+
+- ffmpeg로 오디오를 8 kHz 모노로 디코드하고, 10 ms마다 RMS 레벨(dB)과 최대 진폭을 잰다.
+- 잡음 수준은 레벨의 하위 10퍼센타일로 정한다. 잡음 수준 + "무음 기준"(dB)보다 조용한 구간을 쉼으로 본다.
+- 쉼에 구분선을 놓는 규칙:
+  - "최소 쉼"보다 긴 쉼은 그 가운데에 구분선을 놓는다.
+  - "최소 문장"보다 짧은 문장은 이웃 문장과 합친다. 이때 두 경계 가운데 쉼이 더 짧은 쪽을 없앤다.
+  - "최대 문장"보다 긴 문장은 그 안에서 가장 긴 쉼(0.12초 이상)을 찾아 한 번 더 나눈다.
+- 파형은 8 kHz 샘플로 그린다. 한 픽셀에 샘플이 여럿이면 그 최솟값~최댓값을 막대로, 확대해서 샘플이 픽셀보다 드물면 샘플을 잇는 선으로 그린다.
+- 재생은 AVPlayer로 한다. 반복 모드에서는 다음 구분선에 boundary time observer를 걸어 정확한 시점에 멈춘다.
+
+## 개발
+
+```bash
+swift build
+.build/debug/CutRepeater --selftest <파일>                    # GUI 없이 문장 분리 결과 출력
+.build/debug/CutRepeater --selftest <파일> --params 12,0.35,1.5,12   # 무음 기준,최소 쉼,최소 문장,최대 문장
+.build/debug/CutRepeater --selftest <파일> --no-srt                   # 옆의 .srt를 쓰지 않고
+CUTREPEATER_OPEN=<파일> ./CutRepeater.app/Contents/MacOS/CutRepeater
+swift scripts/make_icon.swift                                  # 앱 아이콘 다시 그리기
+```
+
+| 파일 | 내용 |
+|---|---|
+| `Sources/CutRepeater/MediaService.swift` | probe, 오디오 envelope, 영상 스틸 추출 |
+| `Sources/CutRepeater/SentenceSplitter.swift` | 쉼 감지, 문장 경계 계산 |
+| `Sources/CutRepeater/ProjectModel.swift` | 앱 상태, 구분선 편집, 문장 이동 |
+| `Sources/CutRepeater/PlaybackController.swift` | AVPlayer 재생, seek, 반복 모드 |
+| `Sources/CutRepeater/SidecarStore.swift` | `.cutrepeater.json` 읽기/쓰기 |
+| `Sources/CutRepeater/TimelineView.swift` | 멀티라인 타임라인, 구분선·커서 편집 |
+| `Sources/CutRepeater/WaveformStrip.swift` | 파형 그리기 |
+| `Sources/CutRepeater/Subtitles.swift` | .srt 읽기, 재생 위치의 자막 찾기 |
+| `Sources/CutRepeater/ContentView.swift` | 창 레이아웃, 왼쪽 패널, 키보드 처리 |
+| `Sources/CutRepeater/FFmpeg.swift` | ffmpeg/ffprobe 실행 래퍼 |
+
+개발 시 주의할 점은 [CLAUDE.md](CLAUDE.md)의 "개발" 항목에 정리되어 있다.
