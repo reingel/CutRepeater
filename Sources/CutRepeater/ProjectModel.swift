@@ -383,7 +383,7 @@ final class ProjectModel {
         seekAndPlay(segmentStart(currentSegment))
     }
 
-    /// Jumps to the previous / next boundary, selects it (for fixing it) and plays from there.
+    /// Jumps to the previous / next boundary and selects it (for fixing it), stopped there.
     func jumpToCut(forward: Bool) {
         let t = playback.currentTime
         let eps = stepDuration * 0.5
@@ -391,7 +391,8 @@ final class ProjectModel {
             ? cuts.first(where: { $0 > t + eps }) ?? duration
             : cuts.last(where: { $0 < t - eps }) ?? 0
         selectedCut = cuts.firstIndex(of: target)
-        seekAndPlay(target)
+        playback.pause()
+        playback.seek(to: target)
     }
 
     /// Seeks and starts playback, except at the very end of the file (play would restart from 0).
