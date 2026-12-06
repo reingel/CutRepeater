@@ -29,10 +29,12 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
   - `CUTREPEATER_REPEAT=1`: 반복 모드로 연다
   - `CUTREPEATER_PLAY=<n>`: 로딩이 끝나면 n번째 문장을 재생한다
   - `CUTREPEATER_NAV=1,-1`: 그다음 1초 간격으로 ↓, ↑ 이동을 하고 도착한 문장 번호를 출력한다
-  - `CUTREPEATER_DEBUG=1`: 반복 모드가 멈출 때 시각을 출력한다
-  - `CUTREPEATER_ZOOM=3`: 타임라인 확대 배율
+  - `CUTREPEATER_DEBUG=1`: 반복 모드가 멈출 때 시각과, 타임라인이 자동 스크롤할 때 대상 줄을 출력한다
+  - `CUTREPEATER_ZOOM=3`: 타임라인 확대 단계(1~4)
+  - `CUTREPEATER_SCROLLTEST=1`: 타임라인을 첫 줄부터 끝 줄까지 한 줄씩 스크롤하고 걸린 시간(ms/줄)을 출력한 뒤 종료한다(성능 측정)
 - 문장 분리 기본값은 `SplitParams`([SentenceSplitter.swift](Sources/CutRepeater/SentenceSplitter.swift))에 있다.
 - 구분선은 미디어 옆 `<파일 이름>.cutrepeater.json`에 저장된다([SidecarStore.swift](Sources/CutRepeater/SidecarStore.swift)).
 - macOS 27 SDK의 `@State`는 Xcode 전용 매크로라서 CLT에서 빌드되지 않는다. 대신 `@ViewState`(typealias)를 쓴다.
 - 타임라인 행은 `LazyVStack`으로 그린다. `VStack`으로 그리면 썸네일이 도착할 때마다 모든 행이 다시 그려진다. 그러면 메인 스레드가 밀려 반복 모드 정지가 0.8초까지 늦어진 적이 있다.
 - NSEvent 로컬 모니터에서는 그 이벤트 종류에 있는 속성만 읽는다. 예를 들어 휠 이벤트에서 `magnification`을 읽으면 NSInternalInconsistencyException이 나고, AppKit이 그 이벤트를 버려서 휠 스크롤이 통째로 동작하지 않는다.
+- 타임라인 행을 그리는 코드는 행마다(스크롤 중 새 행이 생길 때마다) 실행된다. 그 안에서는 파일 전체를 훑는 계산을 하지 않는다. 예를 들어 잡음 수준 계산(전체 정렬)은 `Envelope`에 한 번만 해 두고, 문장 범위는 `ProjectModel.segments(in:_:)` 이진 탐색으로 구한다. 파형 min/max는 `Envelope.range`(블록 피라미드)로 읽는다.

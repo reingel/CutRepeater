@@ -13,7 +13,9 @@ struct TimelineView: View {
 
     @ViewState private var width: CGFloat = 0
     @ViewState private var drag: DragMode?
-    @ViewState private var hover: CGPoint?
+    /// Pointer position, kept outside this view's state so moving the mouse (or scrolling the
+    /// rows under it) redraws only the hover line, not every row.
+    @ViewState private var hover = HoverPoint()
 
     private enum DragMode {
         case scrub
@@ -49,12 +51,9 @@ struct TimelineView: View {
     private var layout: Layout {
         var rows = 1
         if width > 0 {
-            let bounds = [0.0] + model.cuts + [duration]
             // Room for the numbers of all but the shortest few sentences (one stray tiny sentence
             // must not multiply the row count).
-            let lengths = zip(bounds, bounds.dropFirst()).map { $1 - $0 }.sorted()
-            let short = lengths.isEmpty ? duration : lengths[lengths.count / 20]
-            let needed = max(width, Self.minSegmentWidth * CGFloat(duration / max(short, 1.0)))
+            let needed = max(width, Self.minSegmentWidth * CGFloat(duration / model.shortSentence))
             rows = min(max(Int((needed * zoom / width).rounded(.up)), 1), Self.maxRows)
         }
         let visible = min(rows, model.hasVideo ? Self.maxVisibleRowsVideo : Self.maxVisibleRows)
@@ -71,17 +70,20 @@ struct TimelineView: View {
                 TimelineRow(model: model, t0: Double(r) * layout.rowDuration,
                             t1: Double(r + 1) * layout.rowDuration, width: layout.rowWidth,
                             height: layout.rowHeight, isLast: r == layout.rows - 1)
+                    .equatable()
                     .frame(width: layout.rowWidth, height: layout.rowHeight)
                     .id(r)
             }
         }
         .frame(width: layout.rowWidth, alignment: .leading)
-        .overlay(alignment: .topLeading) { hoverIndicator(layout) }
+        .overlay(alignment: .topLeading) {
+            HoverIndicator(hover: hover, active: drag == nil) { hoverMark($0, layout) }
+        }
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             switch phase {
-            case .active(let p): hover = p
-            case .ended: hover = nil
+            case .active(let p): hover.point = p
+            case .ended: hover.point = nil
             }
         }
         .gesture(dragGesture(layout))
@@ -107,8 +109,10 @@ struct TimelineView: View {
                                 content.background(AlwaysShowScroller())
                             }
                             .background(
-                                RowFollower(playback: model.playback, rowDuration: layout.rowDuration,
-                                            rows: layout.rows, enabled: drag == nil, proxy: proxy)
+                                RowFollower(playback: model.playback, model: model,
+                                            rowDuration: layout.rowDuration, rows: layout.rows,
+                                            visibleRows: layout.visible, enabled: drag == nil, proxy: proxy,
+                                            ready: model.envelope != nil)
                             )
                         }
                     } else {
@@ -123,21 +127,18 @@ struct TimelineView: View {
     // MARK: Hover
 
     /// A faint line and time badge under the mouse pointer.
-    @ViewBuilder
-    private func hoverIndicator(_ layout: Layout) -> some View {
-        if let p = hover, drag == nil {
-            let hit = locate(p, layout)
-            let top = CGFloat(hit.row) * (layout.rowHeight + Self.rowSpacing)
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.55))
-                    .frame(width: 1, height: layout.rowHeight)
-                    .offset(x: hit.xInRow, y: top)
-                TimeBadge(time: hit.time, color: Color(white: 0.15), textColor: .white)
-                    .offset(x: badgeX(hit.xInRow, layout), y: top + Self.labelHeight + 2)
-            }
-            .allowsHitTesting(false)
+    private func hoverMark(_ p: CGPoint, _ layout: Layout) -> some View {
+        let hit = locate(p, layout)
+        let top = CGFloat(hit.row) * (layout.rowHeight + Self.rowSpacing)
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(Color.white.opacity(0.55))
+                .frame(width: 1, height: layout.rowHeight)
+                .offset(x: hit.xInRow, y: top)
+            TimeBadge(time: hit.time, color: Color(white: 0.15), textColor: .white)
+                .offset(x: badgeX(hit.xInRow, layout), y: top + Self.labelHeight + 2)
         }
+        .allowsHitTesting(false)
     }
 
     private func badgeX(_ x: CGFloat, _ layout: Layout) -> CGFloat {
@@ -221,21 +222,35 @@ struct TimelineView: View {
 /// Forces the enclosing NSScrollView to show a permanent (legacy-style) vertical scrollbar instead
 /// of the overlay scroller that only appears while scrolling.
 private struct AlwaysShowScroller: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { Self.configure(view) }
-        return view
-    }
+    func makeNSView(context: Context) -> NSView { ConfiguringView() }
 
-    func updateNSView(_ view: NSView, context: Context) {
-        DispatchQueue.main.async { Self.configure(view) }
-    }
+    func updateNSView(_ view: NSView, context: Context) {}
 
-    private static func configure(_ view: NSView) {
-        guard let scrollView = view.enclosingScrollView else { return }
-        scrollView.scrollerStyle = .legacy
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = false
+    /// Configures the scroll view once it is inside one (not on every SwiftUI update).
+    private final class ConfiguringView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let scrollView = enclosingScrollView else { return }
+            scrollView.scrollerStyle = .legacy
+            scrollView.hasVerticalScroller = true
+            scrollView.autohidesScrollers = false
+        }
+    }
+}
+
+@Observable
+final class HoverPoint {
+    var point: CGPoint?
+}
+
+/// Draws the hover mark; the only view that reads the pointer position.
+private struct HoverIndicator<Mark: View>: View {
+    let hover: HoverPoint
+    let active: Bool
+    let mark: (CGPoint) -> Mark
+
+    var body: some View {
+        if active, let p = hover.point { mark(p) }
     }
 }
 
@@ -269,7 +284,7 @@ func formatTime(_ t: Double) -> String {
 
 // MARK: - Row
 
-private struct TimelineRow: View {
+private struct TimelineRow: View, Equatable {
     let model: ProjectModel
     let t0: Double
     let t1: Double
@@ -278,6 +293,17 @@ private struct TimelineRow: View {
     let isLast: Bool
 
     private func x(_ t: Double) -> CGFloat { CGFloat((t - t0) / (t1 - t0)) * width }
+
+    /// Indices of the cuts that can fall in this row (those between its sentences).
+    private var cutRange: Range<Int> {
+        let segs = model.segments(in: t0, t1)
+        return max(0, segs.lowerBound - 1)..<min(model.cuts.count, segs.upperBound)
+    }
+
+    static func == (a: TimelineRow, b: TimelineRow) -> Bool {
+        a.model === b.model && a.t0 == b.t0 && a.t1 == b.t1 && a.width == b.width
+            && a.height == b.height && a.isLast == b.isLast
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -298,7 +324,10 @@ private struct TimelineRow: View {
 
             SegmentLabels(model: model, playback: model.playback, t0: t0, t1: t1, width: width, height: height)
 
-            ForEach(Array(model.cuts.enumerated()), id: \.offset) { i, t in
+            // Boundaries in this row: cut i is the start of sentence i + 1.
+            let cuts = model.cuts
+            ForEach(cutRange, id: \.self) { i in
+                let t = cuts[i]
                 if t >= t0 && t <= t1 {
                     let selected = model.selectedCut == i
                     Rectangle()
@@ -319,11 +348,13 @@ private struct TimelineRow: View {
 extension TimelineRow {
     /// Darkens sentences marked with X (below the number band).
     fileprivate var skipOverlay: some View {
-        let bounds = [0.0] + model.cuts + [max(model.duration, 0.001)]
+        let bounds = model.bounds
+        let skipped = model.skipped
+        let range = model.segments(in: t0, t1).clamped(to: 0..<min(skipped.count, bounds.count - 1))
         return ZStack(alignment: .topLeading) {
-            ForEach(0..<min(model.skipped.count, bounds.count - 1), id: \.self) { i in
+            ForEach(range, id: \.self) { i in
                 let a = max(bounds[i], t0), b = min(bounds[i + 1], t1)
-                if model.skipped[i], b > a {
+                if skipped[i], b > a {
                     let x0 = CGFloat((a - t0) / (t1 - t0)) * width
                     let x1 = CGFloat((b - t0) / (t1 - t0)) * width
                     ZStack {
@@ -342,8 +373,9 @@ extension TimelineRow {
     }
 }
 
-/// Sentence numbers in the top band, with the sentence under the playhead highlighted.
-/// Sentences marked with X show a struck-through grey number.
+/// Sentence numbers in the top band. Sentences marked with X show a struck-through grey number.
+/// The sentence under the playhead is drawn by `CurrentSentenceMark`, so a change of sentence
+/// redraws only that, not every number.
 private struct SegmentLabels: View {
     let model: ProjectModel
     let playback: PlaybackController
@@ -352,41 +384,79 @@ private struct SegmentLabels: View {
     let width: CGFloat
     let height: CGFloat
 
+    var body: some View {
+        let bounds = model.bounds
+        let skipped = model.skipped
+        let range = model.segments(in: t0, t1).clamped(to: 0..<(bounds.count - 1))
+        ZStack(alignment: .topLeading) {
+            ForEach(range, id: \.self) { i in
+                SegmentLabel(index: i, bounds: bounds, t0: t0, t1: t1, width: width, height: height,
+                             isCurrent: false, isSkipped: skipped.indices.contains(i) && skipped[i])
+            }
+            CurrentSentenceMark(playback: playback, range: range, bounds: bounds, skipped: skipped,
+                                t0: t0, t1: t1, width: width, height: height)
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+    }
+}
+
+/// Highlight and number of the sentence under the playhead, when it lies in this row.
+private struct CurrentSentenceMark: View {
+    let playback: PlaybackController
+    let range: Range<Int>
+    let bounds: [Double]
+    let skipped: [Bool]
+    let t0: Double
+    let t1: Double
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        let i = playback.currentSegment
+        if range.contains(i) {
+            SegmentLabel(index: i, bounds: bounds, t0: t0, t1: t1, width: width, height: height,
+                         isCurrent: true, isSkipped: skipped.indices.contains(i) && skipped[i])
+        }
+    }
+}
+
+/// One sentence's number (and, when current, its tinted background) within a row.
+private struct SegmentLabel: View {
+    let index: Int
+    let bounds: [Double]
+    let t0: Double
+    let t1: Double
+    let width: CGFloat
+    let height: CGFloat
+    let isCurrent: Bool
+    let isSkipped: Bool
+
     private func x(_ t: Double) -> CGFloat { CGFloat((t - t0) / (t1 - t0)) * width }
 
     var body: some View {
-        let bounds = [0.0] + model.cuts + [max(model.duration, 0.001)]
-        let current = playback.currentSegment
-        ZStack(alignment: .topLeading) {
-            ForEach(0..<(bounds.count - 1), id: \.self) { i in
-                let a = max(bounds[i], t0), b = min(bounds[i + 1], t1)
-                if b > a {
-                    let x0 = x(a), x1 = x(b)
-                    let isCurrent = i == current
-                    let isSkipped = model.skipped.indices.contains(i) && model.skipped[i]
-                    ZStack(alignment: .top) {
-                        if isCurrent {
-                            Color.accentColor.opacity(0.18)
-                        }
-                        Text("\(i + 1)")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .strikethrough(isSkipped)
-                            .foregroundStyle(isCurrent ? Color.white : (isSkipped ? Color.secondary : Color.primary))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(isCurrent ? (isSkipped ? Color.gray : Color.accentColor)
-                                                  : (isSkipped ? Color.clear : Color.accentColor.opacity(0.25)),
-                                        in: Capsule())
-                            .fixedSize()
-                            .frame(height: TimelineView.labelHeight)
-                            .opacity(x1 - x0 > 22 ? 1 : 0)
-                    }
-                    .frame(width: max(0, x1 - x0), height: height, alignment: .top)
-                    .offset(x: x0)
+        let a = max(bounds[index], t0), b = min(bounds[index + 1], t1)
+        if b > a {
+            let x0 = x(a), x1 = x(b)
+            ZStack(alignment: .top) {
+                if isCurrent {
+                    Color.accentColor.opacity(0.18)
                 }
+                Text("\(index + 1)")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .strikethrough(isSkipped)
+                    .foregroundStyle(isCurrent ? Color.white : (isSkipped ? Color.secondary : Color.primary))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(isCurrent ? (isSkipped ? Color.gray : Color.accentColor)
+                                          : (isSkipped ? Color.clear : Color.accentColor.opacity(0.25)),
+                                in: Capsule())
+                    .fixedSize()
+                    .frame(height: TimelineView.labelHeight)
+                    .opacity(x1 - x0 > 22 ? 1 : 0)
             }
+            .frame(width: max(0, x1 - x0), height: height, alignment: .top)
+            .offset(x: x0)
         }
-        .frame(width: width, height: height, alignment: .topLeading)
     }
 }
 
@@ -477,24 +547,72 @@ struct Triangle: Shape {
     }
 }
 
-/// Scrolls the row containing the playhead into view when the timeline has more rows than fit.
+/// Keeps the playhead in view when the timeline has more rows than fit.
+/// - When the sentence changes (next sentence, ↑/↓, number click, ...) the row where it starts is
+///   brought to the middle with a quick animation.
+/// - Within a sentence nothing scrolls, so one spanning two rows does not jump twice; only if the
+///   playhead leaves the rows on screen is its row brought to the middle.
 private struct RowFollower: View {
     let playback: PlaybackController
+    let model: ProjectModel
     let rowDuration: Double
     let rows: Int
+    let visibleRows: Int
     let enabled: Bool
     let proxy: ScrollViewProxy
+    var ready = true
+
+    /// The row last put in the middle (an estimate of what is on screen).
+    @ViewState private var centered = 0
+
+    private func row(at t: Double) -> Int { min(rows - 1, max(0, Int(t / max(rowDuration, 0.001)))) }
+
+    private func center(_ r: Int, animated: Bool) {
+        // Where the view actually ends up: the first and last rows stop at the edges.
+        let half = visibleRows / 2
+        centered = min(max(r, half), max(half, rows - 1 - (visibleRows - 1 - half)))
+        if ProcessInfo.processInfo.environment["CUTREPEATER_DEBUG"] != nil {
+            print(String(format: "scroll: row %d at %.2f s%@", r, playback.currentTime, animated ? " (animated)" : ""))
+            fflush(stdout)
+        }
+        if animated {
+            withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(r, anchor: .center) }
+        } else {
+            proxy.scrollTo(r, anchor: .center)
+        }
+    }
 
     var body: some View {
-        let row = min(rows - 1, max(0, Int(playback.currentTime / max(rowDuration, 0.001))))
-        // Keep the playhead's row in the middle of the visible rows (the first and last rows
-        // stop at the edges, since the scroll view cannot go further).
+        let row = row(at: playback.currentTime)
+        let segment = playback.currentSegment
         Color.clear
+            .onChange(of: segment) { _, s in
+                guard enabled else { return }
+                let start = model.bounds.indices.contains(s) ? model.bounds[s] : playback.currentTime
+                center(self.row(at: start), animated: true)
+            }
             .onChange(of: row) { _, r in
                 guard enabled else { return }
-                proxy.scrollTo(r, anchor: .center)
+                let half = visibleRows / 2
+                if r < centered - half || r > centered + (visibleRows - 1 - half) {
+                    center(r, animated: true)
+                }
             }
-            .onChange(of: rows) { proxy.scrollTo(row, anchor: .center) }  // zoom changed
-            .onAppear { proxy.scrollTo(row, anchor: .center) }
+            .onChange(of: rows) { center(row, animated: false) }  // zoom changed
+            .onAppear { center(row, animated: false) }
+            .task(id: ready) {
+                // Dev: CUTREPEATER_SCROLLTEST=1 scrolls through every row once, prints the time, quits.
+                guard ready, ProcessInfo.processInfo.environment["CUTREPEATER_SCROLLTEST"] != nil else { return }
+                try? await Task.sleep(for: .seconds(1))
+                let start = Date()
+                for r in 0..<rows {
+                    proxy.scrollTo(r, anchor: .top)
+                    try? await Task.sleep(for: .milliseconds(1))
+                }
+                let total = Date().timeIntervalSince(start)
+                print(String(format: "scrolltest: %d rows in %.2f s (%.1f ms/row)", rows, total, total / Double(rows) * 1000))
+                fflush(stdout)
+                exit(0)
+            }
     }
 }

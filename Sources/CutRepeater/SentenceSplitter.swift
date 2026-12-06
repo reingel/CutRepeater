@@ -40,11 +40,7 @@ enum SentenceSplitter {
     static let minPause = 0.12
 
     /// Level of the quiet parts of the recording: the 10th percentile of the hop levels.
-    static func noiseFloor(_ env: Envelope) -> Float {
-        guard env.count > 0 else { return -90 }
-        let sorted = env.db.sorted()
-        return max(-90, sorted[sorted.count / 10])
-    }
+    static func noiseFloor(_ env: Envelope) -> Float { env.noiseFloor }
 
     static func threshold(_ env: Envelope, _ params: SplitParams) -> Float {
         noiseFloor(env) + Float(params.thresholdOffset)
