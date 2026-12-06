@@ -79,6 +79,14 @@ struct TimelineView: View {
         .overlay(alignment: .topLeading) {
             HoverIndicator(hover: hover, active: drag == nil) { hoverMark($0, layout) }
         }
+        .overlay {
+            // Right-click (or ⌃-click) on a boundary: select it and offer to delete it.
+            ContextMenuCatcher { p in
+                guard let c = cutNear(p, layout) else { return nil }
+                model.selectedCut = c
+                return [("구분선 삭제", { model.removeCut(c) })]
+            }
+        }
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             switch phase {
@@ -234,6 +242,48 @@ private struct AlwaysShowScroller: NSViewRepresentable {
             scrollView.scrollerStyle = .legacy
             scrollView.hasVerticalScroller = true
             scrollView.autohidesScrollers = false
+        }
+    }
+}
+
+/// A transparent AppKit layer that takes only right-clicks (and ⌃-clicks) and shows the menu
+/// `items` gives for that point (top-left origin); every other mouse event passes through.
+private struct ContextMenuCatcher: NSViewRepresentable {
+    let items: (CGPoint) -> [(String, () -> Void)]?
+
+    func makeNSView(context: Context) -> CatcherView { CatcherView() }
+
+    func updateNSView(_ view: CatcherView, context: Context) { view.items = items }
+
+    final class CatcherView: NSView {
+        var items: ((CGPoint) -> [(String, () -> Void)]?)?
+        private var actions: [() -> Void] = []
+
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent else { return nil }
+            let secondary = event.type == .rightMouseDown
+                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+            return secondary ? super.hitTest(point) : nil
+        }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let p = convert(event.locationInWindow, from: nil)
+            guard let entries = items?(p), !entries.isEmpty else { return nil }
+            let menu = NSMenu()
+            actions = entries.map(\.1)
+            for (i, entry) in entries.enumerated() {
+                let item = NSMenuItem(title: entry.0, action: #selector(run(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = i
+                menu.addItem(item)
+            }
+            return menu
+        }
+
+        @objc private func run(_ sender: NSMenuItem) {
+            if actions.indices.contains(sender.tag) { actions[sender.tag]() }
         }
     }
 }
