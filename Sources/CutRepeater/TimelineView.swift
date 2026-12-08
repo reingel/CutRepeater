@@ -13,9 +13,6 @@ struct TimelineView: View {
 
     @ViewState private var width: CGFloat = 0
     @ViewState private var drag: DragMode?
-    /// Pointer position, kept outside this view's state so moving the mouse (or scrolling the
-    /// rows under it) redraws only the hover line, not every row.
-    @ViewState private var hover = HoverPoint()
 
     private enum DragMode {
         case scrub
@@ -76,9 +73,6 @@ struct TimelineView: View {
             }
         }
         .frame(width: layout.rowWidth, alignment: .leading)
-        .overlay(alignment: .topLeading) {
-            HoverIndicator(hover: hover, active: drag == nil) { hoverMark($0, layout) }
-        }
         .overlay {
             // Right-click (or ⌃-click) on a boundary: select it and offer to delete it.
             ContextMenuCatcher { p in
@@ -88,12 +82,6 @@ struct TimelineView: View {
             }
         }
         .contentShape(Rectangle())
-        .onContinuousHover { phase in
-            switch phase {
-            case .active(let p): hover.point = p
-            case .ended: hover.point = nil
-            }
-        }
         .gesture(dragGesture(layout))
         .simultaneousGesture(
             SpatialTapGesture(count: 2).onEnded { value in
@@ -130,28 +118,6 @@ struct TimelineView: View {
                 .frame(width: width, height: height, alignment: .topLeading)
                 .clipped()
             }
-    }
-
-    // MARK: Hover
-
-    /// A faint line and time badge under the mouse pointer.
-    private func hoverMark(_ p: CGPoint, _ layout: Layout) -> some View {
-        let hit = locate(p, layout)
-        let top = CGFloat(hit.row) * (layout.rowHeight + Self.rowSpacing)
-        return ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(Color.white.opacity(0.55))
-                .frame(width: 1, height: layout.rowHeight)
-                .offset(x: hit.xInRow, y: top)
-            TimeBadge(time: hit.time, color: Color(white: 0.15), textColor: .white)
-                .offset(x: badgeX(hit.xInRow, layout), y: top + Self.labelHeight + 2)
-        }
-        .allowsHitTesting(false)
-    }
-
-    private func badgeX(_ x: CGFloat, _ layout: Layout) -> CGFloat {
-        let badgeWidth: CGFloat = 70
-        return x + 6 + badgeWidth > layout.rowWidth ? x - 6 - badgeWidth : x + 6
     }
 
     // MARK: Hit testing
@@ -288,23 +254,7 @@ private struct ContextMenuCatcher: NSViewRepresentable {
     }
 }
 
-@Observable
-final class HoverPoint {
-    var point: CGPoint?
-}
-
-/// Draws the hover mark; the only view that reads the pointer position.
-private struct HoverIndicator<Mark: View>: View {
-    let hover: HoverPoint
-    let active: Bool
-    let mark: (CGPoint) -> Mark
-
-    var body: some View {
-        if active, let p = hover.point { mark(p) }
-    }
-}
-
-/// Small rounded time label used for the hover position and the moving playhead.
+/// Small rounded time label used for the moving playhead.
 struct TimeBadge: View {
     let time: Double
     var color: Color = .yellow
