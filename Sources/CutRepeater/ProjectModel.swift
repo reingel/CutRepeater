@@ -12,7 +12,9 @@ struct TimedFrame {
 @MainActor
 final class ProjectModel {
     // Source
-    private(set) var mediaURL: URL?
+    private(set) var source: MediaSource?
+    /// The resolved YouTube video (stream URLs, title) while one is open.
+    private(set) var youtube: YouTubeVideo?
     private(set) var info: MediaInfo? { didSet { updateBounds() } }
     private(set) var envelope: Envelope?
     private(set) var frames: [TimedFrame] = []
@@ -46,6 +48,8 @@ final class ProjectModel {
     private(set) var progress: Double?
     var errorMessage: String?
     var infoMessage: String?
+    /// The "YouTube 열기" sheet (⌘U, side panel button).
+    var showYouTubePrompt = false
 
     let playback = PlaybackController()
 
@@ -66,9 +70,10 @@ final class ProjectModel {
 
     init() {
         playback.onPositionChange = { [weak self] in self?.scheduleSave() }
+        playback.onFailure = { [weak self] message in self?.recoverStream(message) }
     }
 
-    static let timelineFrameHeight = 60
+    nonisolated static let timelineFrameHeight = 60
     /// Cuts closer than this to each other (or the ends) are rejected.
     static let minGap = 0.2
 
@@ -96,12 +101,13 @@ final class ProjectModel {
 
     static let lastFileKey = "lastMediaPath"
 
-    /// Opens the file studied last time, if it still exists. Returns false when there is none.
+    /// Opens what was studied last time (a file that still exists, or a YouTube video).
+    /// Returns false when there is none.
     @discardableResult
     func openLastFile() -> Bool {
-        guard let path = UserDefaults.standard.string(forKey: Self.lastFileKey),
-              FileManager.default.fileExists(atPath: path) else { return false }
-        open(URL(fileURLWithPath: path))
+        guard let saved = UserDefaults.standard.string(forKey: Self.lastFileKey),
+              let source = MediaSource(string: saved), !source.isMissing else { return false }
+        open(source)
         return true
     }
 
@@ -115,6 +121,21 @@ final class ProjectModel {
     }
 
     func open(_ url: URL) {
+        open(.file(url))
+    }
+
+    /// The window title: the file name or the YouTube video's title.
+    var displayTitle: String? {
+        switch source {
+        case .file(let url): url.lastPathComponent
+        case .youtube(let id): youtube?.title ?? id
+        case nil: nil
+        }
+    }
+
+    var isYouTube: Bool { source?.youtubeID != nil }
+
+    func open(_ source: MediaSource) {
         guard FFmpeg.isAvailable else {
             errorMessage = FFmpegError.notFound("ffmpeg").errorDescription
             return
@@ -123,7 +144,8 @@ final class ProjectModel {
         mainTask?.cancel()
         playback.unload()
         restoring = true
-        mediaURL = nil  // nothing is saved until the new file is set up
+        self.source = nil  // nothing is saved until the new media is set up
+        youtube = nil
         info = nil
         envelope = nil
         frames = []
@@ -133,7 +155,16 @@ final class ProjectModel {
         selectedCut = nil
         edited = false
         infoMessage = nil
+        streamRecoveries = 0
 
+        switch source {
+        case .file(let url): openFile(url)
+        case .youtube(let id): openYouTube(id)
+        }
+    }
+
+    private func openFile(_ url: URL) {
+        let source = MediaSource.file(url)
         runMain("여는 중") { [self] in
             let info = try await MediaService.probe(url)
             guard info.duration > 0 else {
@@ -142,38 +173,87 @@ final class ProjectModel {
             self.info = info
             playback.duration = info.duration
             playback.load(url)
-            mediaURL = url
-            UserDefaults.standard.set(url.path, forKey: Self.lastFileKey)
+            self.source = source
+            remember(source)
             subtitles = Subtitles.load(for: url)
 
-            let saved = SidecarStore.load(for: url)
-            if let saved {
-                params = saved.params
-                repeatMode = saved.repeatMode
-                cuts = saved.cuts.filter { $0 > 0 && $0 < info.duration }.sorted()
-                if let s = saved.skipped, s.count == cuts.count + 1 { skipped = s }
-                edited = saved.edited
-                if let p = saved.position, p > 0, p < info.duration - 0.5 {
-                    playback.seek(to: p)
-                }
-            }
+            let saved = restore(SidecarStore.load(for: source), duration: info.duration)
             restoring = false
 
             busy = "파형 분석 중"
             let env = try await MediaService.audioEnvelope(url, duration: info.duration) { p in
                 Task { @MainActor [weak self] in self?.progress = p }
             }
-            guard mediaURL == url else { return }
+            guard self.source == source else { return }
             envelope = env
-            if saved == nil {
-                split()
-            } else {
-                let resumed = playback.currentTime > 0 ? " \(formatTime(playback.currentTime))부터 이어서 봅니다." : ""
-                infoMessage = "저장된 문장 구분선 \(cuts.count)개를 불러왔습니다." + resumed + subtitleNote
-            }
+            finishOpening(saved: saved)
 
             if info.hasVideo { try await loadFrames(url, info: info) }
         }
+    }
+
+    private func openYouTube(_ id: String) {
+        let source = MediaSource.youtube(id: id)
+        runMain("YouTube 영상 정보 가져오는 중") { [self] in
+            let video = try await YouTubeService.resolve(id)
+            youtube = video
+            info = video.info
+            playback.duration = video.duration
+            playback.load(item: try await YouTubeService.playerItem(video))
+            self.source = source
+            remember(source)
+
+            let saved = restore(SidecarStore.load(for: source), duration: video.duration)
+            restoring = false
+
+            busy = "파형 분석 중 (스트림)"
+            progress = 0
+            if let audio = video.analysisAudioURL {
+                let env = try await MediaService.audioEnvelope(
+                    input: audio.absoluteString, headers: video.headers, duration: video.duration
+                ) { p in
+                    Task { @MainActor [weak self] in self?.progress = p }
+                }
+                guard self.source == source else { return }
+                envelope = env
+                finishOpening(saved: saved)
+            }
+
+            busy = "타임라인 생성 중"
+            progress = nil
+            try await YouTubeService.storyboardFrames(video) { [weak self] tiles in
+                guard let self, self.source == source else { return }
+                self.frames = (self.frames + tiles).sorted { $0.time < $1.time }
+            }
+        }
+    }
+
+    /// Applies a saved project (settings, cuts, X marks, position). Returns it.
+    private func restore(_ saved: Sidecar?, duration: Double) -> Sidecar? {
+        guard let saved else { return nil }
+        params = saved.params
+        repeatMode = saved.repeatMode
+        cuts = saved.cuts.filter { $0 > 0 && $0 < duration }.sorted()
+        if let s = saved.skipped, s.count == cuts.count + 1 { skipped = s }
+        edited = saved.edited
+        if let p = saved.position, p > 0, p < duration - 0.5 {
+            playback.seek(to: p)
+        }
+        return saved
+    }
+
+    /// After the waveform is ready: split a new file, or report what was restored.
+    private func finishOpening(saved: Sidecar?) {
+        if saved == nil {
+            split()
+        } else {
+            let resumed = playback.currentTime > 0 ? " \(formatTime(playback.currentTime))부터 이어서 봅니다." : ""
+            infoMessage = "저장된 문장 구분선 \(cuts.count)개를 불러왔습니다." + resumed + subtitleNote
+        }
+    }
+
+    private func remember(_ source: MediaSource) {
+        UserDefaults.standard.set(source.persistString, forKey: Self.lastFileKey)
     }
 
     private func loadFrames(_ url: URL, info: MediaInfo) async throws {
@@ -184,12 +264,47 @@ final class ProjectModel {
         busy = "타임라인 생성 중"
         progress = 0
         var done = 0
+        let source = MediaSource.file(url)
         try await MediaService.timelineFrames(url, duration: info.duration, count: count,
                                               height: Self.timelineFrameHeight) { [weak self] i, image in
-            guard let self, self.mediaURL == url, i < self.frames.count else { return }
+            guard let self, self.source == source, i < self.frames.count else { return }
             self.frames[i].image = image
             done += 1
             self.progress = Double(done) / Double(count)
+        }
+    }
+
+    // MARK: Stream recovery
+
+    @ObservationIgnored private var streamRecoveries = 0
+
+    /// A YouTube stream failed (URLs expire after a few hours, or the HLS playlist was refused):
+    /// resolve again and continue at the same place, the second time with the progressive streams.
+    private func recoverStream(_ message: String) {
+        guard case .youtube(let id)? = source, let current = youtube else {
+            errorMessage = "재생 오류: \(message)"
+            return
+        }
+        guard streamRecoveries < 3 else {
+            errorMessage = "YouTube 스트림 재생에 계속 실패합니다: \(message)"
+            return
+        }
+        streamRecoveries += 1
+        let progressive = streamRecoveries >= 2 || current.hlsURL == nil
+        let source = MediaSource.youtube(id: id)
+        infoMessage = "스트림을 다시 연결하는 중…"
+        Task { [weak self] in
+            do {
+                let video = try await YouTubeService.resolve(id)
+                guard let self, self.source == source else { return }
+                let item = try await YouTubeService.playerItem(video, progressive: progressive)
+                guard self.source == source else { return }
+                self.youtube = video
+                self.playback.load(item: item)
+                self.infoMessage = "스트림을 다시 연결했습니다."
+            } catch {
+                self?.errorMessage = "스트림을 다시 연결하지 못했습니다: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -404,7 +519,7 @@ final class ProjectModel {
     // MARK: Sidecar
 
     private func scheduleSave() {
-        guard !restoring, mediaURL != nil else { return }
+        guard !restoring, source != nil else { return }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
@@ -421,11 +536,11 @@ final class ProjectModel {
 
     private func saveNow() {
         saveTask = nil
-        guard let url = mediaURL, envelope != nil || !cuts.isEmpty else { return }
+        guard let source, envelope != nil || !cuts.isEmpty else { return }
         let sidecar = Sidecar(cuts: cuts, params: params, repeatMode: repeatMode, edited: edited,
                               position: playback.currentTime, skipped: skipped)
         do {
-            try SidecarStore.save(sidecar, for: url)
+            try SidecarStore.save(sidecar, for: source)
         } catch {
             infoMessage = "구분선을 저장하지 못했습니다: \(error.localizedDescription)"
         }

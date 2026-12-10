@@ -7,7 +7,8 @@ enum FFmpegError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notFound(let tool):
-            return "\(tool)를 찾을 수 없습니다. 터미널에서 'brew install ffmpeg'로 설치하세요."
+            let install = tool == "yt-dlp" ? "brew install yt-dlp" : "brew install ffmpeg"
+            return "\(tool)를 찾을 수 없습니다. 터미널에서 '\(install)'로 설치하세요."
         case .failed(let tool, let status, let message):
             return "\(tool) 실행 실패 (코드 \(status))\n\(message)"
         }
@@ -67,13 +68,35 @@ private final class ProcessBox: @unchecked Sendable {
 }
 
 enum FFmpeg {
-    /// Finder-launched apps don't inherit the shell PATH, so look in the usual Homebrew/MacPorts places first.
-    static func locate(_ name: String) -> String? {
-        var dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]
+    /// Finder-launched apps don't inherit the shell PATH, so look in the usual Homebrew/MacPorts and
+    /// Python (conda, pip --user) places first.
+    static let searchDirs: [String] = {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin",
+                    "\(home)/miniconda3/bin", "\(home)/anaconda3/bin", "\(home)/miniforge3/bin",
+                    "\(home)/.local/bin"]
         if let path = ProcessInfo.processInfo.environment["PATH"] {
             dirs += path.split(separator: ":").map(String.init)
         }
-        for dir in dirs {
+        var seen = Set<String>()
+        return dirs.filter { seen.insert($0).inserted }
+    }()
+
+    /// Environment for child processes: PATH includes `searchDirs` (yt-dlp needs deno from Homebrew).
+    static let childEnvironment: [String: String] = {
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = searchDirs.joined(separator: ":")
+        return env
+    }()
+
+    /// `CUTREPEATER_YTDLP` / `CUTREPEATER_FFMPEG`-style overrides: `CUTREPEATER_<NAME>` with the
+    /// tool name upper-cased and '-' removed (yt-dlp → CUTREPEATER_YTDLP).
+    static func locate(_ name: String) -> String? {
+        let key = "CUTREPEATER_" + name.uppercased().replacingOccurrences(of: "-", with: "")
+        if let override = ProcessInfo.processInfo.environment[key],
+           FileManager.default.isExecutableFile(atPath: override) { return override }
+        if name.hasPrefix("/") { return FileManager.default.isExecutableFile(atPath: name) ? name : nil }
+        for dir in searchDirs {
             let candidate = (dir as NSString).appendingPathComponent(name)
             if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
         }
@@ -96,6 +119,7 @@ enum FFmpeg {
         let process = box.process
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
+        process.environment = childEnvironment
         process.standardInput = FileHandle.nullDevice
         let outPipe = Pipe(), errPipe = Pipe()
         process.standardOutput = outPipe

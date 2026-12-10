@@ -1,21 +1,19 @@
 import Foundation
 
-/// Headless check of the analysis pipeline: `CutRepeater --selftest <media>`.
-/// Probes the file, measures the audio and prints the sentence boundaries found.
+/// Headless check of the analysis pipeline: `CutRepeater --selftest <media file | YouTube URL>`.
+/// Probes the media, measures the audio and prints the sentence boundaries found.
 enum SelfTest {
-    static var input: URL? {
+    static var input: MediaSource? {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--selftest"), args.count > i + 1 else { return nil }
-        return URL(fileURLWithPath: args[i + 1])
+        let arg = args[i + 1]
+        if let source = MediaSource(string: arg) { return source }
+        return .file(URL(fileURLWithPath: arg))  // a relative path
     }
 
-    static func run(input: URL) async -> Int32 {
+    static func run(input: MediaSource) async -> Int32 {
         do {
             let start = Date()
-            let info = try await MediaService.probe(input)
-            print("info:", info)
-            let env = try await MediaService.audioEnvelope(input, duration: info.duration) { _ in }
-            print(String(format: "envelope: %d hops in %.2fs", env.count, Date().timeIntervalSince(start)))
             var params = SplitParams()
             // Optional: --params <offset dB>,<min silence>,<min sentence>,<max sentence>; --no-srt
             let args = CommandLine.arguments
@@ -26,10 +24,31 @@ enum SelfTest {
                 }
             }
             if args.contains("--no-srt") { params.useSubtitles = false }
+
+            let info: MediaInfo, env: Envelope
+            var subtitles: Subtitles?
+            switch input {
+            case .file(let url):
+                info = try await MediaService.probe(url)
+                print("info:", info)
+                env = try await MediaService.audioEnvelope(url, duration: info.duration) { _ in }
+                subtitles = Subtitles.load(for: url)
+            case .youtube(let id):
+                let video = try await YouTubeService.resolve(id)
+                info = video.info
+                print("youtube:", video.title, "|", String(format: "%.1fs", video.duration),
+                      "| language", video.language ?? "?")
+                print("streams: hls \(video.hlsURL != nil), video \(video.videoURL != nil), audio \(video.audioURL != nil), muxed \(video.muxedURL != nil)",
+                      "| storyboard", video.storyboard.map { "\($0.width)x\($0.height) \($0.fragments.count) sprites" } ?? "none")
+                guard let audio = video.analysisAudioURL else { throw YouTubeError.unavailable("no audio stream") }
+                env = try await MediaService.audioEnvelope(input: audio.absoluteString, headers: video.headers,
+                                                           duration: video.duration) { _ in }
+            }
+            print(String(format: "envelope: %d hops in %.2fs", env.count, Date().timeIntervalSince(start)))
             print(String(format: "noise floor %.1f dB, threshold %.1f dB",
                          SentenceSplitter.noiseFloor(env), SentenceSplitter.threshold(env, params)))
             var cuts = SentenceSplitter.split(env, params: params, duration: info.duration)
-            if params.useSubtitles, let subtitles = Subtitles.load(for: input) {
+            if params.useSubtitles, let subtitles {
                 let before = cuts.count
                 cuts = SentenceSplitter.addSubtitleBoundaries(cuts, subtitles: subtitles, env: env,
                                                               params: params, duration: info.duration)
@@ -47,4 +66,5 @@ enum SelfTest {
             return 1
         }
     }
+
 }

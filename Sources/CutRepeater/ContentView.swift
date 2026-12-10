@@ -27,7 +27,7 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 980, minHeight: 600)
-        .navigationTitle(model.mediaURL?.lastPathComponent ?? "CutRepeater")
+        .navigationTitle(model.displayTitle ?? "CutRepeater")
         .alert("오류", isPresented: Binding(get: { model.errorMessage != nil },
                                            set: { if !$0 { model.errorMessage = nil } })) {
             Button("확인") { model.errorMessage = nil }
@@ -44,7 +44,7 @@ struct ContentView: View {
                 model.openLastFile()  // continue where the last session left off
             }
             if let path = env["CUTREPEATER_OPEN"] {
-                model.open(URL(fileURLWithPath: path))
+                model.open(MediaSource(string: path) ?? .file(URL(fileURLWithPath: path)))
                 // dev: CUTREPEATER_REPEAT=1|0 sets the mode, CUTREPEATER_PLAY=<n> plays sentence n once loaded.
                 Task {
                     while model.envelope == nil || !model.playback.isReady {
@@ -68,11 +68,24 @@ struct ContentView: View {
             model.flushSave()
         }
         .dropDestination(for: URL.self) { urls, _ in
+            // A YouTube link dragged from the browser, or a media file.
+            if let id = urls.lazy.compactMap({ MediaSource.youtubeID(in: $0.absoluteString) }).first {
+                model.open(.youtube(id: id))
+                return true
+            }
             guard let url = urls.first(where: {
-                MediaService.supportedExtensions.contains($0.pathExtension.lowercased())
+                $0.isFileURL && MediaService.supportedExtensions.contains($0.pathExtension.lowercased())
             }) else { return false }
             model.open(url)
             return true
+        }
+        .sheet(isPresented: $model.showYouTubePrompt) {
+            YouTubeOpenSheet { id in
+                model.showYouTubePrompt = false
+                model.open(.youtube(id: id))
+            } onCancel: {
+                model.showYouTubePrompt = false
+            }
         }
         .onDisappear {
             model.flushSave()
@@ -88,10 +101,11 @@ struct ContentView: View {
         ZStack {
             Color.black
             if model.info == nil {
-                if model.mediaURL == nil && !model.isBusy {
+                if model.source == nil && !model.isBusy {
                     VStack(spacing: 10) {
                         Image(systemName: "waveform").font(.system(size: 48))
                         Text("Open 버튼(⌘O)으로 영상(.mp4) 또는 음성(.mp3) 파일을 열거나 창에 끌어다 놓으세요")
+                        Text("YouTube 링크는 YouTube 버튼(⌘U)으로 엽니다 (내려받지 않고 바로 재생)")
                         Text("쉼(무음)을 찾아 문장 단위로 나누고, 반복 재생으로 한 문장씩 들을 수 있습니다")
                             .font(.callout)
                     }
@@ -132,6 +146,12 @@ struct ContentView: View {
                     model.chooseFile()
                 }
                 .keyboardShortcut("o")
+
+                PanelButton(title: "YouTube", subtitle: "링크로 바로 재생", systemImage: "play.rectangle",
+                            shortcut: "⌘U") {
+                    model.showYouTubePrompt = true
+                }
+                .keyboardShortcut("u")
 
                 PanelButton(title: "Split", subtitle: "문장 단위로 다시 나누기", systemImage: "scissors",
                             shortcut: "⌘K") {
@@ -227,6 +247,7 @@ struct ContentView: View {
     private static let helpSections: [(title: String, items: [(String, String)])] = [
         ("파일", [
             ("⌘O", "열기 (끌어다 놓기도 가능)"),
+            ("⌘U", "YouTube 링크 열기 (내려받지 않고 재생)"),
             ("⌘K", "문장 다시 나누기 (Split)"),
         ]),
         ("재생", [
@@ -612,5 +633,48 @@ private final class ZoomAccumulator: @unchecked Sendable {
         total -= CGFloat(steps) * step
         if phase.contains(.ended) || phase.contains(.cancelled) { total = 0 }
         return steps
+    }
+}
+
+/// Asks for a YouTube link (or video ID); filled in from the clipboard when it holds one.
+struct YouTubeOpenSheet: View {
+    let onOpen: (String) -> Void
+    let onCancel: () -> Void
+    @ViewState private var text = ""
+    @FocusState private var focused: Bool
+
+    private var videoID: String? { MediaSource.youtubeID(in: text) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("YouTube 열기").font(.headline)
+            Text("영상 링크나 ID를 붙여넣으세요. 내려받지 않고 바로 재생합니다.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("https://www.youtube.com/watch?v=…", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit { if let videoID { onOpen(videoID) } }
+            if !text.isEmpty && videoID == nil {
+                Text("YouTube 링크로 보이지 않습니다.").font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("취소", role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
+                Button("열기") { if let videoID { onOpen(videoID) } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(videoID == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .onAppear {
+            if let clip = NSPasteboard.general.string(forType: .string), MediaSource.youtubeID(in: clip) != nil,
+               clip.contains("youtu") {
+                text = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            focused = true
+        }
     }
 }

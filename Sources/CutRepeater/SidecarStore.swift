@@ -1,7 +1,8 @@
 import Foundation
 
-/// What is remembered about a media file between sessions, kept next to it as
-/// `<file name>.cutrepeater.json` (e.g. `lesson.mp3.cutrepeater.json`).
+/// What is remembered about a media file between sessions. For a local file it is kept next to it
+/// as `<file name>.cutrepeater.json` (e.g. `lesson.mp3.cutrepeater.json`); for a YouTube video in
+/// the video's folder under Application Support (see `MediaSource.sidecarURL`).
 struct Sidecar: Codable {
     var version = 1
     var cuts: [Double]
@@ -16,18 +17,16 @@ struct Sidecar: Codable {
 }
 
 enum SidecarStore {
-    static func url(for media: URL) -> URL {
-        media.deletingLastPathComponent().appendingPathComponent(media.lastPathComponent + ".cutrepeater.json")
-    }
-
-    static func load(for media: URL) -> Sidecar? {
-        guard let data = try? Data(contentsOf: url(for: media)) else { return nil }
+    static func load(for source: MediaSource) -> Sidecar? {
+        guard let data = try? Data(contentsOf: source.sidecarURL) else { return nil }
         return try? JSONDecoder().decode(Sidecar.self, from: data)
     }
 
-    static func save(_ sidecar: Sidecar, for media: URL) throws {
+    static func save(_ sidecar: Sidecar, for source: MediaSource) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(sidecar).write(to: url(for: media), options: .atomic)
+        let url = source.sidecarURL
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try encoder.encode(sidecar).write(to: url, options: .atomic)
     }
 }
