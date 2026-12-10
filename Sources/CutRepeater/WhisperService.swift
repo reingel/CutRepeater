@@ -1,0 +1,104 @@
+import Foundation
+
+enum WhisperError: LocalizedError {
+    case pythonNotFound
+
+    var errorDescription: String? {
+        switch self {
+        case .pythonNotFound:
+            "faster-whisper가 설치된 python3를 찾지 못했습니다. 'pip install faster-whisper'로 설치하거나 "
+                + "CUTREPEATER_PYTHON 환경변수로 python 경로를 지정하세요."
+        }
+    }
+}
+
+/// Transcribes a YouTube video's audio with faster-whisper (Python), for word timings with
+/// punctuation when YouTube has no captions or only unpunctuated automatic ones.
+/// The audio is decoded to a temporary WAV in the video's folder and deleted afterwards.
+enum WhisperService {
+    static let model = "small"
+
+    /// "whisper:small", stored in the sidecar.
+    static var sourceTag: String { "whisper:" + model }
+
+    static func outputURL(_ id: String) -> URL {
+        MediaSource.youtubeDir(id).appendingPathComponent("whisper.\(model).json")
+    }
+
+    /// Words from an earlier transcription, if there is one.
+    static func cached(_ id: String) -> [TimedWord]? {
+        guard let data = try? Data(contentsOf: outputURL(id)) else { return nil }
+        let words = SentenceSegmenter.parseWhisper(data)
+        return words.isEmpty ? nil : words
+    }
+
+    private static let script = #"""
+import json, os, sys
+from faster_whisper import WhisperModel
+
+wav, out, model, lang = sys.argv[1:5]
+m = WhisperModel(model, device="auto", compute_type="int8")
+segments, info = m.transcribe(wav, language=lang or None, word_timestamps=True, vad_filter=True)
+print("L %s %.2f" % (info.language, info.duration), flush=True)
+words = []
+for s in segments:
+    for w in s.words or []:
+        words.append({"s": round(w.start, 3), "e": round(w.end, 3), "w": w.word})
+    print("P %.2f" % s.end, flush=True)
+tmp = out + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump({"language": info.language, "model": model, "words": words}, f, ensure_ascii=False)
+os.replace(tmp, out)
+"""#
+
+    /// The first python3 that can import faster_whisper: `CUTREPEATER_PYTHON`, conda, Homebrew, PATH.
+    static func findPython() async -> String? {
+        var candidates: [String] = []
+        if let p = ProcessInfo.processInfo.environment["CUTREPEATER_PYTHON"] { candidates.append(p) }
+        candidates += FFmpeg.searchDirs.map { ($0 as NSString).appendingPathComponent("python3") }
+        var seen = Set<String>()
+        for path in candidates where seen.insert(path).inserted && FileManager.default.isExecutableFile(atPath: path) {
+            if let r = try? await FFmpeg.run(path, ["-c", "import faster_whisper"], checkStatus: false),
+               r.status == 0 { return path }
+        }
+        return nil
+    }
+
+    /// Transcribes `audioURL`, reporting progress (0...1) and the phase ("decoding" / "transcribing").
+    static func transcribe(id: String, audioURL: URL, headers: [String: String], duration: Double,
+                           language: String?,
+                           onProgress: @escaping @Sendable (String, Double?) -> Void) async throws -> [TimedWord] {
+        guard let python = await findPython() else { throw WhisperError.pythonNotFound }
+        let dir = MediaSource.youtubeDir(id)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let wav = dir.appendingPathComponent("whisper-audio.tmp.wav")
+        let scriptURL = dir.appendingPathComponent("whisper-run.tmp.py")
+        defer {
+            try? FileManager.default.removeItem(at: wav)
+            try? FileManager.default.removeItem(at: scriptURL)
+        }
+
+        onProgress("오디오 준비", nil)
+        _ = try await FFmpeg.runWithProgress(
+            MediaService.httpInputArgs(headers) +
+            ["-v", "error", "-y", "-i", audioURL.absoluteString, "-vn", "-ac", "1", "-ar", "16000", wav.path]
+        ) { t in
+            if duration > 0 { onProgress("오디오 준비", min(1, t / duration)) }
+        }
+
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        onProgress("받아쓰기", 0)
+        // nice: transcription runs in the background while the user keeps studying.
+        _ = try await FFmpeg.run("/usr/bin/nice", ["-n", "10", python, scriptURL.path, wav.path,
+                                                   outputURL(id).path, model, language ?? ""],
+                                 onStdoutLine: { line in
+                                     if line.hasPrefix("P "), let t = Double(line.dropFirst(2)), duration > 0 {
+                                         onProgress("받아쓰기", min(1, t / duration))
+                                     }
+                                 })
+        guard let words = cached(id) else {
+            throw FFmpegError.failed(tool: "faster-whisper", status: 0, message: "받아쓴 단어가 없습니다.")
+        }
+        return words
+    }
+}

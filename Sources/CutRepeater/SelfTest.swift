@@ -2,7 +2,8 @@ import Foundation
 
 /// Headless check of the analysis pipeline: `CutRepeater --selftest <media file | YouTube URL>`.
 /// Probes the media, measures the audio and prints the sentence boundaries found.
-/// For YouTube it also prints where the subtitles came from and the first sentences.
+/// For YouTube it also prints where the subtitles came from and the first sentences;
+/// `--whisper` transcribes with faster-whisper (waiting for it) instead of using YouTube's captions.
 enum SelfTest {
     static var input: MediaSource? {
         let args = CommandLine.arguments
@@ -74,11 +75,23 @@ enum SelfTest {
         let language = choice?.language ?? video.language.map(YouTubeService.baseLanguage)
         var words: [TimedWord] = []
         var tag = "none"
-        if let choice {
+        if CommandLine.arguments.contains("--whisper"), let cached = WhisperService.cached(video.id) {
+            words = cached
+            tag = WhisperService.sourceTag + " (cached)"
+        } else if CommandLine.arguments.contains("--whisper") {
+            guard let audio = video.analysisAudioURL else { return nil }
+            let t0 = Date()
+            words = try await WhisperService.transcribe(
+                id: video.id, audioURL: audio, headers: video.headers, duration: video.duration, language: language
+            ) { phase, p in
+                if let p, Int(p * 100) % 10 == 0 { print("  \(phase) \(Int(p * 100))%"); fflush(stdout) }
+            }
+            tag = WhisperService.sourceTag + String(format: " (%.0fs)", Date().timeIntervalSince(t0))
+        } else if let choice {
             words = SentenceSegmenter.parseJSON3(try await YouTubeService.captionData(video, choice))
             tag = choice.sourceTag
         }
-        print("captions: \(tag), \(words.count) words")
+        print("captions: \(tag), \(words.count) words, needsWhisper \(SentenceSegmenter.needsWhisper(words))")
         let cues = SentenceSegmenter.sentences(words, params: params, language: language)
         for cue in cues.prefix(12) {
             print(String(format: "  [%6.2f–%6.2f] %@", cue.start, cue.end, cue.text))

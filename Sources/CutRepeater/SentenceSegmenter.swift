@@ -50,6 +50,27 @@ enum SentenceSegmenter {
         return finish(words)
     }
 
+    /// Whisper output written by `WhisperService` (`{"words": [{"s":..,"e":..,"w":..}]}`).
+    static func parseWhisper(_ data: Data) -> [TimedWord] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["words"] as? [[String: Any]] else { return [] }
+        var words: [TimedWord] = []
+        for w in list {
+            guard let s = (w["s"] as? NSNumber)?.doubleValue, let e = (w["e"] as? NSNumber)?.doubleValue,
+                  let raw = w["w"] as? String else { continue }
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            // Whisper starts each new word with a space; a token without one that begins with
+            // punctuation or a digit continues the previous word ("500" ",000", "2" ".5").
+            if let last = words.last, !raw.hasPrefix(" "), let c = text.first, !c.isLetter {
+                words[words.count - 1] = TimedWord(start: last.start, end: max(last.end, e), text: last.text + text)
+            } else {
+                words.append(TimedWord(start: s, end: max(s, e), text: text))
+            }
+        }
+        return finish(words)
+    }
+
     /// Removes music notes, sound tags ([Music], (applause)) and speaker marks (>>).
     static func clean(_ text: String) -> String {
         text.replacingOccurrences(of: #"\[[^\]]*\]|\([^)]*\)|[♪♫]|>>|&gt;&gt;"#, with: " ",

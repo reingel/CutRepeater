@@ -239,13 +239,36 @@ struct ContentView: View {
         .background(.background.secondary)
     }
 
-    /// Where the YouTube subtitles came from.
+    /// Where the YouTube subtitles came from, and Whisper transcription.
     private var youTubeSubtitlePanel: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("자막").font(.callout.weight(.medium))
             Text(model.subtitleSourceLabel ?? "자막 없음")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if model.isTranscribing {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(model.whisperPhase ?? "").font(.caption)
+                    if let p = model.whisperProgress {
+                        Text("\(Int(p * 100))%").font(.caption).monospacedDigit()
+                    }
+                    Spacer()
+                    Button("중지") { model.cancelWhisper() }.controlSize(.small)
+                }
+                Text("받아쓰는 동안에도 학습할 수 있습니다. 끝나면 자막과 구분선을 새로 만듭니다.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else if model.subtitleSource != WhisperService.sourceTag {
+                Button {
+                    model.startWhisper()
+                } label: {
+                    Label("Whisper로 받아쓰기", systemImage: "waveform.badge.mic")
+                }
+                .controlSize(.small)
+                .disabled(model.envelope == nil)
+                .help("faster-whisper(\(WhisperService.model))로 음성을 받아써서 문장부호가 있는 자막을 만들고 문장을 다시 나눕니다. 백그라운드에서 실행됩니다.")
+            }
         }
     }
 
@@ -308,6 +331,16 @@ struct ContentView: View {
                 Text(message).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
             }
             Spacer()
+            if model.isTranscribing {
+                HStack(spacing: 4) {
+                    Image(systemName: "waveform.badge.mic")
+                    Text(model.whisperProgress.map { "\(model.whisperPhase ?? "") \(Int($0 * 100))%" }
+                         ?? (model.whisperPhase ?? ""))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+                .help("Whisper가 백그라운드에서 받아쓰는 중입니다")
+            }
             if model.info != nil {
                 HStack(spacing: 4) {
                     Text("타임라인 확대").foregroundStyle(.secondary)

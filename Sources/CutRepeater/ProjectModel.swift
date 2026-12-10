@@ -142,6 +142,7 @@ final class ProjectModel {
         }
         flushSave()
         mainTask?.cancel()
+        cancelWhisper()
         playback.unload()
         restoring = true
         self.source = nil  // nothing is saved until the new media is set up
@@ -209,7 +210,7 @@ final class ProjectModel {
             restoring = false
 
             busy = "자막 가져오는 중"
-            await loadYouTubeSubtitles(video)
+            let needsWhisper = await loadYouTubeSubtitles(video, preferred: saved?.subtitleSource)
             guard self.source == source else { return }
 
             busy = "파형 분석 중 (스트림)"
@@ -224,6 +225,7 @@ final class ProjectModel {
                 envelope = env
                 finishOpening(saved: saved)
             }
+            if needsWhisper { startWhisper() }
 
             busy = "타임라인 생성 중"
             progress = nil
@@ -295,27 +297,111 @@ final class ProjectModel {
         switch parts.first {
         case "youtube": return "YouTube 자막 (\(value)) → 문장 단위"
         case "auto": return "YouTube 자동 자막 (\(value)) → 문장 단위"
+        case "whisper": return "Whisper \(value) 받아쓰기 → 문장 단위"
         default: return tag
         }
     }
 
-    /// Fetches the captions and turns them into sentence subtitles.
-    private func loadYouTubeSubtitles(_ video: YouTubeVideo) async {
-        guard let choice = YouTubeService.chooseCaptions(video) else { return }
-        captionLanguage = choice.language
-        do {
-            let words = SentenceSegmenter.parseJSON3(try await YouTubeService.captionData(video, choice))
-            if !words.isEmpty { setSubtitles(words, tag: choice.sourceTag) }
-        } catch is CancellationError {
-        } catch {
-            infoMessage = "자막을 받지 못했습니다: \(error.localizedDescription)"
+    /// Fetches the captions (or uses an earlier Whisper transcription) and turns them into
+    /// sentence subtitles. Returns true when Whisper should be run in the background.
+    private func loadYouTubeSubtitles(_ video: YouTubeVideo, preferred: String?) async -> Bool {
+        let choice = YouTubeService.chooseCaptions(video)
+        captionLanguage = choice?.language ?? video.language.map(YouTubeService.baseLanguage)
+        let whisper = WhisperService.cached(video.id)
+
+        var words: [TimedWord] = []
+        var tag: String?
+        if let choice, preferred?.hasPrefix("whisper") != true || whisper == nil {
+            do {
+                words = SentenceSegmenter.parseJSON3(try await YouTubeService.captionData(video, choice))
+                tag = choice.sourceTag
+            } catch is CancellationError {
+                return false
+            } catch {
+                infoMessage = "자막을 받지 못했습니다: \(error.localizedDescription)"
+            }
         }
+        let localIsWeak = words.isEmpty || (choice?.isAuto == true && SentenceSegmenter.needsWhisper(words))
+        if let whisper, localIsWeak || preferred?.hasPrefix("whisper") == true {
+            words = whisper
+            tag = WhisperService.sourceTag
+        }
+        if !words.isEmpty, let tag { setSubtitles(words, tag: tag) }
+        return localIsWeak && whisper == nil
     }
 
     private func setSubtitles(_ words: [TimedWord], tag: String) {
         let cues = SentenceSegmenter.sentences(words, params: params, language: captionLanguage)
         subtitles = cues.isEmpty ? nil : Subtitles(cues: cues)
         subtitleSource = cues.isEmpty ? nil : tag
+    }
+
+    // MARK: Whisper (background)
+
+    /// Transcription progress while Whisper runs ("받아쓰기", 0...1).
+    private(set) var whisperPhase: String?
+    private(set) var whisperProgress: Double?
+    var isTranscribing: Bool { whisperPhase != nil }
+    @ObservationIgnored private var whisperTask: Task<Void, Never>?
+
+    /// Transcribes the YouTube audio with faster-whisper while the user keeps studying, then
+    /// replaces the subtitles and (unless boundaries were edited by hand) re-splits.
+    func startWhisper() {
+        guard let video = youtube, let audio = video.analysisAudioURL, whisperTask == nil else { return }
+        let source = MediaSource.youtube(id: video.id)
+        if let cached = WhisperService.cached(video.id) {
+            applyWhisper(cached)
+            return
+        }
+        whisperPhase = "받아쓰기 준비"
+        whisperProgress = nil
+        let language = captionLanguage
+        let report: @Sendable (String, Double?) -> Void = { [weak self] phase, p in
+            Task { @MainActor in
+                guard let self, self.source == source, self.whisperTask != nil else { return }
+                self.whisperPhase = phase
+                self.whisperProgress = p
+            }
+        }
+        whisperTask = Task { [weak self] in
+            do {
+                let words = try await WhisperService.transcribe(
+                    id: video.id, audioURL: audio, headers: video.headers, duration: video.duration,
+                    language: language, onProgress: report)
+                guard let self, !Task.isCancelled, self.source == source else { return }
+                self.finishWhisper()
+                self.applyWhisper(words)
+            } catch {
+                guard let self, !Task.isCancelled, self.source == source else { return }
+                self.finishWhisper()
+                if !(error is CancellationError) {
+                    self.infoMessage = "Whisper 받아쓰기 실패: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func applyWhisper(_ words: [TimedWord]) {
+        setSubtitles(words, tag: WhisperService.sourceTag)
+        if envelope == nil { return }
+        if edited {
+            infoMessage = "Whisper 받아쓰기를 마쳤습니다. 손으로 고친 구분선이 있어 Split(⌘K)으로 다시 나누세요."
+        } else {
+            split()
+            infoMessage = "Whisper 받아쓰기로 문장 \(sentenceCount)개로 다시 나눴습니다." + subtitleNote
+        }
+        scheduleSave()
+    }
+
+    private func finishWhisper() {
+        whisperTask = nil
+        whisperPhase = nil
+        whisperProgress = nil
+    }
+
+    func cancelWhisper() {
+        whisperTask?.cancel()
+        finishWhisper()
     }
 
     // MARK: Stream recovery
