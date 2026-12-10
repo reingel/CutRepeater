@@ -194,13 +194,17 @@ struct ContentView: View {
                 if model.subtitles != nil {
                     Toggle(isOn: Binding(get: { model.params.useSubtitles },
                                          set: { model.params.useSubtitles = $0; autoSplit() })) {
-                        Text("자막(.srt) 경계도 구분선으로").font(.caption)
+                        Text(model.isYouTube ? "자막 문장 경계도 구분선으로" : "자막(.srt) 경계도 구분선으로").font(.caption)
                     }
                     .toggleStyle(.checkbox)
                     .help("자막과 자막 사이에도 구분선을 넣습니다. 위치는 근처의 쉼에 맞춥니다.")
                 }
             }
             .disabled(model.envelope == nil)
+
+            if model.isYouTube && model.info != nil {
+                youTubeSubtitlePanel
+            }
 
             Divider()
 
@@ -235,6 +239,16 @@ struct ContentView: View {
         .background(.background.secondary)
     }
 
+    /// Where the YouTube subtitles came from.
+    private var youTubeSubtitlePanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("자막").font(.callout.weight(.medium))
+            Text(model.subtitleSourceLabel ?? "자막 없음")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     /// Re-split after a slider is released, unless boundaries were edited by hand (then ⌘K asks first).
     private func autoSplit() {
         if model.edited {
@@ -257,7 +271,7 @@ struct ContentView: View {
             ("S", "현재 문장 처음부터 재생"),
             ("↑ / ↓, A / D", "이전 / 다음 문장 재생"),
             ("번호 클릭", "그 문장 재생"),
-            ("V", "자막 보기 / 숨기기 (.srt가 있을 때)"),
+            ("V", "자막 보기 / 숨기기 (.srt·YouTube 자막)"),
             ("X", "현재 문장 미재생 표시 / 해제 (반복 재생의 ↑↓·A/D가 건너뜀)"),
         ]),
         ("커서", [
@@ -648,7 +662,7 @@ struct YouTubeOpenSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("YouTube 열기").font(.headline)
-            Text("영상 링크나 ID를 붙여넣으세요. 내려받지 않고 바로 재생합니다.")
+            Text("영상 링크나 ID를 붙여넣으세요. 내려받지 않고 바로 재생하며, 자막이 있으면 문장 단위로 정리합니다.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

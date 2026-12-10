@@ -14,6 +14,8 @@ struct Sidecar: Codable {
     var position: Double?
     /// Sentences marked with X (one flag per sentence).
     var skipped: [Bool]?
+    /// YouTube: the subtitles the cuts were made from ("youtube:en", "auto:en", "whisper:small").
+    var subtitleSource: String?
 }
 
 enum SidecarStore {

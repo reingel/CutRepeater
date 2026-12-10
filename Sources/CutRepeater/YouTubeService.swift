@@ -3,7 +3,8 @@ import AVFoundation
 import Foundation
 
 /// A YouTube video resolved by yt-dlp: stream URLs (valid for a few hours, bound to this IP),
-/// and storyboard thumbnails. Nothing is downloaded except the storyboard images.
+/// storyboard thumbnails and the subtitle languages on offer. Nothing is downloaded except the
+/// subtitles and the storyboard images.
 struct YouTubeVideo: Sendable {
     struct Storyboard: Sendable {
         var width: Int
@@ -32,6 +33,8 @@ struct YouTubeVideo: Sendable {
     var height: Int
     var fps: Double
     var storyboard: Storyboard?
+    var manualSubtitles: [String]
+    var autoSubtitles: [String]
 
     var info: MediaInfo {
         MediaInfo(duration: duration, hasVideo: true, fps: fps > 0 ? fps : 30, width: width, height: height)
@@ -137,7 +140,9 @@ enum YouTubeService {
             width: shown.flatMap { $0["width"] as? Int } ?? 1280,
             height: shown.flatMap { $0["height"] as? Int } ?? 720,
             fps: shown.flatMap { num($0["fps"]) } ?? 30,
-            storyboard: storyboard
+            storyboard: storyboard,
+            manualSubtitles: Array((json["subtitles"] as? [String: Any] ?? [:]).keys).filter { $0 != "live_chat" },
+            autoSubtitles: Array((json["automatic_captions"] as? [String: Any] ?? [:]).keys)
         )
     }
 
@@ -238,4 +243,61 @@ enum YouTubeService {
         }
     }
 
+    // MARK: Subtitles
+
+    /// A subtitle track to fetch: manual subtitles in the spoken language, else YouTube's
+    /// automatic captions of the original audio.
+    struct CaptionChoice: Sendable {
+        var key: String
+        var isAuto: Bool
+        /// Base language ("en"), for joining words and for Whisper.
+        var language: String
+
+        /// Stored in the sidecar: "youtube:en" or "auto:en".
+        var sourceTag: String { (isAuto ? "auto:" : "youtube:") + language }
+    }
+
+    static func baseLanguage(_ code: String) -> String {
+        String(code.split(separator: "-").first ?? Substring(code)).lowercased()
+    }
+
+    static func chooseCaptions(_ video: YouTubeVideo) -> CaptionChoice? {
+        let origAuto = video.autoSubtitles.filter { $0.hasSuffix("-orig") }
+        let spoken = video.language ?? origAuto.first.map { String($0.dropLast("-orig".count)) }
+        if let spoken {
+            let base = baseLanguage(spoken)
+            if let key = video.manualSubtitles.first(where: { $0 == spoken })
+                ?? video.manualSubtitles.sorted().first(where: { baseLanguage($0) == base }) {
+                return CaptionChoice(key: key, isAuto: false, language: base)
+            }
+            if let key = [spoken + "-orig", spoken].first(where: video.autoSubtitles.contains)
+                ?? origAuto.first(where: { baseLanguage($0) == base }) {
+                return CaptionChoice(key: key, isAuto: true, language: base)
+            }
+        }
+        if let key = origAuto.first {
+            return CaptionChoice(key: key, isAuto: true, language: baseLanguage(key))
+        }
+        if video.manualSubtitles.count == 1, let key = video.manualSubtitles.first {
+            return CaptionChoice(key: key, isAuto: false, language: baseLanguage(key))
+        }
+        return nil
+    }
+
+    /// Downloads the chosen track as json3 into the video's folder (kept as a cache) and returns its data.
+    static func captionData(_ video: YouTubeVideo, _ choice: CaptionChoice) async throws -> Data {
+        let dir = MediaSource.youtubeDir(video.id)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stem = choice.isAuto ? "auto" : "subs"
+        let file = dir.appendingPathComponent("\(stem).\(choice.key).json3")
+        if let data = try? Data(contentsOf: file), !data.isEmpty { return data }
+        _ = try await FFmpeg.run("yt-dlp", [
+            "--skip-download", "--no-playlist", "--no-warnings",
+            choice.isAuto ? "--write-auto-subs" : "--write-subs",
+            "--sub-format", "json3", "--sub-langs", choice.key,
+            "-o", dir.appendingPathComponent(stem).path,
+            MediaSource.watchURL(video.id).absoluteString,
+        ])
+        return try Data(contentsOf: file)
+    }
 }

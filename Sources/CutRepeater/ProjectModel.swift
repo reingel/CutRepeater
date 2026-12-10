@@ -18,7 +18,7 @@ final class ProjectModel {
     private(set) var info: MediaInfo? { didSet { updateBounds() } }
     private(set) var envelope: Envelope?
     private(set) var frames: [TimedFrame] = []
-    /// From an .srt file next to the media, if there is one.
+    /// From an .srt file next to the media, or YouTube captions regrouped into sentences.
     private(set) var subtitles: Subtitles?
     var showSubtitles = true
 
@@ -150,6 +150,8 @@ final class ProjectModel {
         envelope = nil
         frames = []
         subtitles = nil
+        subtitleSource = nil
+        captionLanguage = nil
         skipped = [false]
         cuts = []
         selectedCut = nil
@@ -205,6 +207,10 @@ final class ProjectModel {
 
             let saved = restore(SidecarStore.load(for: source), duration: video.duration)
             restoring = false
+
+            busy = "자막 가져오는 중"
+            await loadYouTubeSubtitles(video)
+            guard self.source == source else { return }
 
             busy = "파형 분석 중 (스트림)"
             progress = 0
@@ -272,6 +278,44 @@ final class ProjectModel {
             done += 1
             self.progress = Double(done) / Double(count)
         }
+    }
+
+    // MARK: YouTube subtitles
+
+    /// "youtube:en", "auto:en" or "whisper:small": where the current subtitles came from.
+    private(set) var subtitleSource: String?
+    /// Base language of the captions ("en"), for joining words and for Whisper.
+    @ObservationIgnored private var captionLanguage: String?
+
+    /// For the side panel.
+    var subtitleSourceLabel: String? {
+        guard let tag = subtitleSource else { return nil }
+        let parts = tag.split(separator: ":", maxSplits: 1).map(String.init)
+        let value = parts.count > 1 ? parts[1] : ""
+        switch parts.first {
+        case "youtube": return "YouTube 자막 (\(value)) → 문장 단위"
+        case "auto": return "YouTube 자동 자막 (\(value)) → 문장 단위"
+        default: return tag
+        }
+    }
+
+    /// Fetches the captions and turns them into sentence subtitles.
+    private func loadYouTubeSubtitles(_ video: YouTubeVideo) async {
+        guard let choice = YouTubeService.chooseCaptions(video) else { return }
+        captionLanguage = choice.language
+        do {
+            let words = SentenceSegmenter.parseJSON3(try await YouTubeService.captionData(video, choice))
+            if !words.isEmpty { setSubtitles(words, tag: choice.sourceTag) }
+        } catch is CancellationError {
+        } catch {
+            infoMessage = "자막을 받지 못했습니다: \(error.localizedDescription)"
+        }
+    }
+
+    private func setSubtitles(_ words: [TimedWord], tag: String) {
+        let cues = SentenceSegmenter.sentences(words, params: params, language: captionLanguage)
+        subtitles = cues.isEmpty ? nil : Subtitles(cues: cues)
+        subtitleSource = cues.isEmpty ? nil : tag
     }
 
     // MARK: Stream recovery
@@ -348,7 +392,10 @@ final class ProjectModel {
     }
 
     private var subtitleNote: String {
-        subtitles.map { " 자막 \($0.cues.count)개를 불러왔습니다 (V: 보기/숨기기)." } ?? ""
+        subtitles.map {
+            isYouTube ? " 자막을 문장 \($0.cues.count)개로 정리했습니다 (V: 보기/숨기기)."
+                      : " 자막 \($0.cues.count)개를 불러왔습니다 (V: 보기/숨기기)."
+        } ?? ""
     }
 
     /// The silence threshold (dB) the current settings give, for drawing.
@@ -538,7 +585,7 @@ final class ProjectModel {
         saveTask = nil
         guard let source, envelope != nil || !cuts.isEmpty else { return }
         let sidecar = Sidecar(cuts: cuts, params: params, repeatMode: repeatMode, edited: edited,
-                              position: playback.currentTime, skipped: skipped)
+                              position: playback.currentTime, skipped: skipped, subtitleSource: subtitleSource)
         do {
             try SidecarStore.save(sidecar, for: source)
         } catch {

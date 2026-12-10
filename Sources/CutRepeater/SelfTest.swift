@@ -2,6 +2,7 @@ import Foundation
 
 /// Headless check of the analysis pipeline: `CutRepeater --selftest <media file | YouTube URL>`.
 /// Probes the media, measures the audio and prints the sentence boundaries found.
+/// For YouTube it also prints where the subtitles came from and the first sentences.
 enum SelfTest {
     static var input: MediaSource? {
         let args = CommandLine.arguments
@@ -40,6 +41,7 @@ enum SelfTest {
                       "| language", video.language ?? "?")
                 print("streams: hls \(video.hlsURL != nil), video \(video.videoURL != nil), audio \(video.audioURL != nil), muxed \(video.muxedURL != nil)",
                       "| storyboard", video.storyboard.map { "\($0.width)x\($0.height) \($0.fragments.count) sprites" } ?? "none")
+                subtitles = try await youtubeSubtitles(video, params: params)
                 guard let audio = video.analysisAudioURL else { throw YouTubeError.unavailable("no audio stream") }
                 env = try await MediaService.audioEnvelope(input: audio.absoluteString, headers: video.headers,
                                                            duration: video.duration) { _ in }
@@ -67,4 +69,21 @@ enum SelfTest {
         }
     }
 
+    private static func youtubeSubtitles(_ video: YouTubeVideo, params: SplitParams) async throws -> Subtitles? {
+        let choice = YouTubeService.chooseCaptions(video)
+        let language = choice?.language ?? video.language.map(YouTubeService.baseLanguage)
+        var words: [TimedWord] = []
+        var tag = "none"
+        if let choice {
+            words = SentenceSegmenter.parseJSON3(try await YouTubeService.captionData(video, choice))
+            tag = choice.sourceTag
+        }
+        print("captions: \(tag), \(words.count) words")
+        let cues = SentenceSegmenter.sentences(words, params: params, language: language)
+        for cue in cues.prefix(12) {
+            print(String(format: "  [%6.2f–%6.2f] %@", cue.start, cue.end, cue.text))
+        }
+        if cues.count > 12 { print("  … \(cues.count) sentences") }
+        return cues.isEmpty ? nil : Subtitles(cues: cues)
+    }
 }
