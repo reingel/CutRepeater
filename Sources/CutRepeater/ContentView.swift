@@ -2,7 +2,9 @@ import AppKit
 import SwiftUI
 
 struct ContentView: View {
-    @ViewState private var model = ProjectModel()
+    /// Owned by the app, so the menu commands (Open, Open Recent, YouTube) can reach it.
+    @Bindable var model: ProjectModel
+    private let recent = RecentStore.shared
     @ViewState private var keyMonitor: Any?
     @ViewState private var wheelMonitor: Any?
 
@@ -108,6 +110,10 @@ struct ContentView: View {
                         Text("YouTube 링크는 YouTube 버튼(⌘U)으로 엽니다 (내려받지 않고 바로 재생)")
                         Text("쉼(무음)을 찾아 문장 단위로 나누고, 반복 재생으로 한 문장씩 들을 수 있습니다")
                             .font(.callout)
+                        if !recent.items.isEmpty {
+                            RecentList(items: Array(recent.items.prefix(8))) { model.openRecent($0) }
+                                .padding(.top, 18)
+                        }
                     }
                     .foregroundStyle(.secondary)
                 }
@@ -142,16 +148,15 @@ struct ContentView: View {
     private var sidePanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 8) {
+                // ⌘O / ⌘U live in the File menu (with Open Recent).
                 PanelButton(title: "Open", subtitle: "영상·음성 열기", systemImage: "folder", shortcut: "⌘O") {
                     model.chooseFile()
                 }
-                .keyboardShortcut("o")
 
                 PanelButton(title: "YouTube", subtitle: "링크로 바로 재생", systemImage: "play.rectangle",
                             shortcut: "⌘U") {
                     model.showYouTubePrompt = true
                 }
-                .keyboardShortcut("u")
 
                 PanelButton(title: "Split", subtitle: "문장 단위로 다시 나누기", systemImage: "scissors",
                             shortcut: "⌘K") {
@@ -285,6 +290,7 @@ struct ContentView: View {
         ("파일", [
             ("⌘O", "열기 (끌어다 놓기도 가능)"),
             ("⌘U", "YouTube 링크 열기 (내려받지 않고 재생)"),
+            ("파일 메뉴", "최근 항목 열기"),
             ("⌘K", "문장 다시 나누기 (Split)"),
         ]),
         ("재생", [
@@ -680,6 +686,40 @@ private final class ZoomAccumulator: @unchecked Sendable {
         total -= CGFloat(steps) * step
         if phase.contains(.ended) || phase.contains(.cancelled) { total = 0 }
         return steps
+    }
+}
+
+/// Recently opened files and YouTube videos, shown while nothing is open.
+private struct RecentList: View {
+    let items: [RecentStore.Item]
+    let open: (RecentStore.Item) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("최근 항목").font(.callout.weight(.semibold)).foregroundStyle(.primary)
+            ForEach(items) { item in
+                Button {
+                    open(item)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.isYouTube ? "play.rectangle" : "doc")
+                            .frame(width: 18)
+                        Text(item.title).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 12)
+                        Text(item.openedAt, format: .relative(presentation: .named))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(item.mediaSource?.isMissing == true ? 0.4 : 1)
+                .help(item.source)
+            }
+        }
+        .frame(width: 460)
     }
 }
 

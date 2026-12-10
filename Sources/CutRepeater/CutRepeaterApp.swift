@@ -25,15 +25,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct CutRepeaterApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @ViewState private var model = ProjectModel()
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(model: model)
         }
         .defaultSize(width: 1100, height: 760)
         .windowToolbarStyle(.unified)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("열기…") { model.chooseFile() }
+                    .keyboardShortcut("o")
+                Button("YouTube 열기…") { model.showYouTubePrompt = true }
+                    .keyboardShortcut("u")
+                RecentMenu(model: model)
+            }
         }
+    }
+}
+
+/// File ▸ 최근 항목 열기: files and YouTube videos, newest first.
+private struct RecentMenu: View {
+    let model: ProjectModel
+    private let recent = RecentStore.shared
+
+    var body: some View {
+        Menu("최근 항목 열기") {
+            ForEach(recent.items) { item in
+                Button {
+                    model.openRecent(item)
+                } label: {
+                    // Missing files stay listed (dimmed text); choosing one removes it.
+                    Label(item.mediaSource?.isMissing == true ? "\(item.title) (없음)" : item.title,
+                          systemImage: item.isYouTube ? "play.rectangle" : "doc")
+                }
+            }
+            if !recent.items.isEmpty {
+                Divider()
+                Button("목록 지우기") { recent.clear() }
+            }
+        }
+        .disabled(recent.items.isEmpty)
     }
 }

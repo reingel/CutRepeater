@@ -124,6 +124,17 @@ final class ProjectModel {
         open(.file(url))
     }
 
+    /// Opens a recent item; a file that has gone is taken off the list instead.
+    func openRecent(_ item: RecentStore.Item) {
+        guard let source = item.mediaSource else { return }
+        if source.isMissing {
+            RecentStore.shared.remove(source)
+            errorMessage = "파일을 찾을 수 없습니다: \(source.persistString)\n최근 항목에서 지웠습니다."
+            return
+        }
+        open(source)
+    }
+
     /// The window title: the file name or the YouTube video's title.
     var displayTitle: String? {
         switch source {
@@ -177,7 +188,7 @@ final class ProjectModel {
             playback.duration = info.duration
             playback.load(url)
             self.source = source
-            remember(source)
+            remember(source, title: url.lastPathComponent)
             subtitles = Subtitles.load(for: url)
 
             let saved = restore(SidecarStore.load(for: source), duration: info.duration)
@@ -204,7 +215,7 @@ final class ProjectModel {
             playback.duration = video.duration
             playback.load(item: try await YouTubeService.playerItem(video))
             self.source = source
-            remember(source)
+            remember(source, title: video.title)
 
             let saved = restore(SidecarStore.load(for: source), duration: video.duration)
             restoring = false
@@ -260,8 +271,9 @@ final class ProjectModel {
         }
     }
 
-    private func remember(_ source: MediaSource) {
+    private func remember(_ source: MediaSource, title: String) {
         UserDefaults.standard.set(source.persistString, forKey: Self.lastFileKey)
+        RecentStore.shared.add(source, title: title)
     }
 
     private func loadFrames(_ url: URL, info: MediaInfo) async throws {
