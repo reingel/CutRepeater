@@ -2,12 +2,14 @@
 
 # CutRepeater
 
-영상(.mp4)이나 음성(.mp3) 파일을 쉼(무음) 기준으로 문장 단위로 나누고, 한 문장씩 반복해 들으며 어학 학습하는 macOS 앱이다.
+영상(.mp4)이나 음성(.mp3) 파일, 또는 YouTube 영상을 쉼(무음)과 자막 기준으로 문장 단위로 나누고, 한 문장씩 반복해 들으며 어학 학습하는 macOS 앱이다. YouTube 영상은 내려받지 않고 바로 재생한다.
 
 ## 요구 사항
 
 - macOS 15 이상
 - [Homebrew](https://brew.sh) `ffmpeg` (`ffprobe` 포함): `brew install ffmpeg`
+- YouTube: `yt-dlp`와 JS 런타임 `deno` (`brew install yt-dlp deno`)
+- YouTube 받아쓰기(선택): faster-whisper가 설치된 python3 (`pip install faster-whisper`). 앱이 conda·Homebrew·PATH에서 찾고, `CUTREPEATER_PYTHON`으로 지정할 수도 있다.
 - 빌드: Xcode Command Line Tools (Xcode는 필요 없다)
 
 ## 빌드와 실행
@@ -23,6 +25,8 @@ open CutRepeater.app
    - 음성을 분석해 쉼에서 문장 구분선(빨간 선)을 긋는다.
    - 영상이면 위에 화면이, 아래 타임라인에 스틸 사진과 파형이 나온다.
    - 음성이면 위에 현재 문장의 파형이 크게 나오고, 아래 타임라인에 파형이 나온다.
+   - **YouTube** (⌘U): 영상 링크나 ID를 붙여넣어 연다. 브라우저의 링크를 창에 끌어다 놓아도 된다.
+   - 파일 메뉴의 **최근 항목 열기**에 최근에 연 파일과 YouTube 영상이 15개까지 나온다. 아무것도 열지 않은 첫 화면에도 나온다.
 2. 구분선이 마음에 들지 않으면 고친다.
    - 왼쪽 **문장 나누기** 슬라이더를 조정하면 다시 나뉜다.
    - 구분선을 드래그하거나 키보드로 직접 고칠 수도 있다.
@@ -36,19 +40,28 @@ open CutRepeater.app
 - 자막과 자막 사이에 구분선을 넣는다. 위치는 근처 ±0.5초 안의 쉼 가운데로 옮긴다. 쉼이 없으면 가장 조용한 지점에 놓는다.
 - 자막 하나의 한가운데에 생긴 쉼 구분선은 뺀다. 단 "최대 문장"보다 긴 자막 안의 구분선은 남긴다.
 
+### YouTube
+
+- yt-dlp로 스트림 주소를 얻어 재생한다(HLS, 안 되면 H.264+AAC 스트림). 파형은 오디오 스트림을 읽어서, 타임라인 사진은 YouTube storyboard 이미지로 만든다. 디스크에 영상을 저장하지 않는다.
+- 스트림 주소는 몇 시간 뒤 만료된다. 재생이 실패하면 주소를 다시 받아 같은 위치에서 이어서 재생한다.
+- 자막: 말하는 언어의 수동 자막을, 없으면 자동 자막을 받아 **문장 단위로 다시 나눈다**. 마침표·물음표 등에서 끊고, "최대 문장"보다 긴 문장은 쉼표나 쉼에서 나누고, "최소 문장"보다 짧은 조각은 이웃 문장과 합친다. 이 문장 경계로 구분선을 만든다.
+- 자막이 없거나 자동 자막에 문장 부호가 거의 없으면 faster-whisper(small)가 백그라운드에서 받아쓴다. 받아쓰는 동안에도 학습할 수 있고, 끝나면 자막과 구분선을 새로 만든다(손으로 고친 구분선이 있으면 Split을 눌러야 한다). 왼쪽 패널의 "Whisper로 받아쓰기"로 직접 실행할 수도 있다. 6분 영상에 1~2분쯤 걸린다.
+- 구분선·설정·위치, 받은 자막, 받아쓰기 결과는 `~/Library/Application Support/CutRepeater/YouTube/<영상 ID>/`에 저장된다.
+- 열리지 않으면 `yt-dlp -U`(또는 `brew upgrade yt-dlp`)로 yt-dlp를 업데이트한다.
+
 **미재생 표시(X)**: 이미 아는 문장 등을 X로 표시해 둔다.
 - 반복 재생에서 ↑/↓, A/D로 이동할 때 X 문장을 건너뛴다.
 - 연속 재생에서는 X 문장도 그대로 재생한다.
 - 번호를 클릭하면 X 문장이라도 그 문장을 재생한다.
 - 구분선을 추가하면 나뉜 두 문장이 표시를 그대로 물려받는다. 구분선을 지워 두 문장을 합치면 둘 다 X일 때만 X로 남는다. 다시 나누면 새 문장의 가운데가 X 문장 안에 있을 때 X를 유지한다.
 
-구분선, 설정, 재생 모드, 마지막 재생 위치, X 표시는 미디어 옆의 `<파일 이름>.cutrepeater.json`에 자동 저장된다. 다음에 같은 파일을 열면 이 파일에서 그대로 불러오고, 마지막 위치부터 이어서 볼 수 있다. 앱을 실행하면 마지막으로 학습한 파일을 자동으로 연다(파일이 옮겨졌거나 지워졌으면 빈 화면으로 시작).
+구분선, 설정, 재생 모드, 마지막 재생 위치, X 표시는 미디어 옆의 `<파일 이름>.cutrepeater.json`에 자동 저장된다. 다음에 같은 파일을 열면 이 파일에서 그대로 불러오고, 마지막 위치부터 이어서 볼 수 있다. 앱을 실행하면 마지막으로 학습한 파일이나 YouTube 영상을 자동으로 연다(파일이 옮겨졌거나 지워졌으면 빈 화면으로 시작).
 
 ### 단축키
 
 | 분류 | 키 | 동작 |
 |---|---|---|
-| 파일 | ⌘O / ⌘K | 열기 / 문장 다시 나누기 |
+| 파일 | ⌘O / ⌘U / ⌘K | 열기 / YouTube 열기 / 문장 다시 나누기 |
 | 재생 | Space | 재생 / 정지 |
 | | M, 1 / 2 | 연속 ↔ 반복 전환, 연속 / 반복 |
 | | S | 현재 문장 처음부터 재생 |
@@ -87,7 +100,9 @@ swift build
 .build/debug/CutRepeater --selftest <파일>                    # GUI 없이 문장 분리 결과 출력
 .build/debug/CutRepeater --selftest <파일> --params 12,0.35,1.5,12   # 무음 기준,최소 쉼,최소 문장,최대 문장
 .build/debug/CutRepeater --selftest <파일> --no-srt                   # 옆의 .srt를 쓰지 않고
-CUTREPEATER_OPEN=<파일> ./CutRepeater.app/Contents/MacOS/CutRepeater
+.build/debug/CutRepeater --selftest <YouTube URL·ID>               # 자막 출처, 문장, 구분선 출력
+.build/debug/CutRepeater --selftest <YouTube URL·ID> --whisper     # Whisper 받아쓰기로
+CUTREPEATER_OPEN=<파일 | YouTube URL> ./CutRepeater.app/Contents/MacOS/CutRepeater
 swift scripts/make_icon.swift                                  # 앱 아이콘 다시 그리기
 ```
 
@@ -101,6 +116,11 @@ swift scripts/make_icon.swift                                  # 앱 아이콘 �
 | `Sources/CutRepeater/TimelineView.swift` | 멀티라인 타임라인, 구분선·커서 편집 |
 | `Sources/CutRepeater/WaveformStrip.swift` | 파형 그리기 |
 | `Sources/CutRepeater/Subtitles.swift` | .srt 읽기, 재생 위치의 자막 찾기 |
+| `Sources/CutRepeater/MediaSource.swift` | 파일 / YouTube 소스, 저장 위치 |
+| `Sources/CutRepeater/YouTubeService.swift` | yt-dlp 해석, 재생 아이템, storyboard, 자막 받기 |
+| `Sources/CutRepeater/SentenceSegmenter.swift` | 자막 단어를 문장 단위로 다시 묶기 |
+| `Sources/CutRepeater/WhisperService.swift` | faster-whisper 백그라운드 받아쓰기 |
+| `Sources/CutRepeater/RecentStore.swift` | 최근 항목 |
 | `Sources/CutRepeater/ContentView.swift` | 창 레이아웃, 왼쪽 패널, 키보드 처리 |
 | `Sources/CutRepeater/FFmpeg.swift` | ffmpeg/ffprobe 실행 래퍼 |
 
