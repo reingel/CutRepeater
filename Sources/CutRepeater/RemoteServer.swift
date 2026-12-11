@@ -5,14 +5,16 @@ import Observation
 import SystemConfiguration
 
 /// iPhone remote: a tiny HTTP server on the local network. Safari on the phone opens the remote page
-/// (`RemotePage`), whose gestures POST `/cmd/play|prev|next` — the same as Space / A / D.
+/// (`RemotePage`), whose gestures POST `/cmd/play|prev|next` (Space / A / D) and whose top buttons
+/// POST `/cmd/mode|subs` (M / V). `GET /state` keeps those buttons in step with the Mac.
 /// A token in the URL keeps other devices on the network from driving the app.
 @Observable @MainActor
 final class RemoteServer {
     static let shared = RemoteServer()
-    static let port: UInt16 = 8765
+    /// 8765, fixed so a phone's home-screen bookmark keeps working (`CUTREPEATER_REMOTE_PORT` for testing).
+    static let port: UInt16 = ProcessInfo.processInfo.environment["CUTREPEATER_REMOTE_PORT"].flatMap(UInt16.init) ?? 8765
 
-    enum Command: String { case play, prev, next }
+    enum Command: String { case play, prev, next, mode, subs }
 
     private(set) var isRunning = false
     private(set) var lastError: String?
@@ -184,6 +186,10 @@ final class RemoteServer {
         if method == "GET" && (path == "/" || path == "/index.html") {
             return Self.reply(200, "text/html; charset=utf-8", RemotePage.html)
         }
+        if method == "GET" && path == "/state" {
+            guard givenToken == token else { return Self.reply(403, "application/json", #"{"ok":false,"error":"token"}"#) }
+            return Self.reply(200, "application/json", state())
+        }
         guard method == "POST", path.hasPrefix("/cmd/"),
               let command = Command(rawValue: String(path.dropFirst("/cmd/".count))) else {
             return Self.reply(404, "text/plain", "not found")
@@ -201,9 +207,22 @@ final class RemoteServer {
         case .play: model.playback.togglePlay()
         case .prev: model.goToSegment(offset: -1)
         case .next: model.goToSegment(offset: 1)
+        case .mode: model.repeatMode.toggle()
+        case .subs: if model.subtitles != nil { model.showSubtitles.toggle() }
         }
-        try? await Task.sleep(for: .milliseconds(150))  // let the seek land so the sentence number is current
-        return #"{"ok":true,"playing":\#(model.playback.isPlaying),"sentence":\#(model.currentSegment + 1),"count":\#(model.sentenceCount)}"#
+        if command == .prev || command == .next {
+            try? await Task.sleep(for: .milliseconds(150))  // let the seek land so the sentence number is current
+        }
+        return state()
+    }
+
+    /// What the remote page shows: play state, sentence, mode and subtitles.
+    private func state() -> String {
+        guard let model, model.info != nil else { return #"{"ok":false,"error":"nomedia"}"# }
+        let hasSubs = model.subtitles != nil
+        return #"{"ok":true,"playing":\#(model.playback.isPlaying),"sentence":\#(model.currentSegment + 1),"#
+            + #""count":\#(model.sentenceCount),"repeat":\#(model.repeatMode),"#
+            + #""hasSubs":\#(hasSubs),"subs":\#(hasSubs && model.showSubtitles)}"#
     }
 
     /// A remote gesture counts as using the Mac, like a key press: it wakes the display and resets

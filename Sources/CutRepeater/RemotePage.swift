@@ -1,5 +1,6 @@
-/// The iPhone remote page served by `RemoteServer`: the top third is left empty, the bottom two
-/// thirds take gestures — tap = Space (play / pause), swipe left = A (previous), swipe right = D (next).
+/// The iPhone remote page served by `RemoteServer`. The top third holds two toggles — continuous /
+/// repeat mode (M) and subtitles on / off (V); the bottom two thirds take gestures — tap = Space
+/// (play / pause), swipe left = A (previous), swipe right = D (next).
 enum RemotePage {
     static let html = #"""
 <!DOCTYPE html>
@@ -18,7 +19,17 @@ enum RemotePage {
     overscroll-behavior: none; -webkit-user-select: none; user-select: none;
     -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
     font-family: -apple-system, system-ui, sans-serif; color: #fff; }
-  #top { height: 33.333vh; height: 33.333dvh; }
+  #top { position: absolute; left: 0; right: 0; top: 0; height: 33.333vh; height: 33.333dvh;
+    box-sizing: border-box; padding: calc(12px + env(safe-area-inset-top)) 16px 16px;
+    display: flex; gap: 12px; align-items: center; }
+  #top button { flex: 1; height: 72px; border: 0; border-radius: 18px; font: inherit;
+    font-size: 19px; font-weight: 600; color: #fff; background: #3a3a3c;
+    touch-action: manipulation; transition: background-color .2s, opacity .2s; }
+  #top button:active { filter: brightness(1.3); }
+  #top button small { display: block; font-size: 12px; font-weight: 500; opacity: .7; margin-top: 3px; }
+  #mode.repeat { background: #e07b00; }
+  #subs.on { background: #0a64d8; }
+  #top button:disabled { opacity: .35; }
   #pad { position: absolute; left: 0; right: 0; bottom: 0; height: 66.667vh; height: 66.667dvh;
     background: #1c1c1e; border-radius: 28px 28px 0 0; touch-action: none;
     display: flex; align-items: center; justify-content: center;
@@ -33,12 +44,23 @@ enum RemotePage {
 </style>
 </head>
 <body>
-<div id="top"></div>
+<div id="top">
+  <button id="mode" disabled></button>
+  <button id="subs" disabled></button>
+</div>
 <div id="pad">
   <div id="flash"></div>
-  <div id="hint">탭 재생/정지 · ← 이전 문장 · 다음 문장 →</div>
+  <div id="hint"></div>
 </div>
 <script>
+const L = {
+  hint: '탭 재생/정지 · ← 이전 문장 · 다음 문장 →', cont: '연속 재생', rep: '반복 재생', modeKey: 'M',
+  subsOn: '자막 켬', subsOff: '자막 끔', subsNone: '자막 없음', subsKey: 'V',
+  token: '주소를 다시 여세요', nomedia: '미디어 없음', offline: '연결 안 됨'
+};
+document.getElementById('hint').textContent = L.hint;
+const modeBtn = document.getElementById('mode');
+const subsBtn = document.getElementById('subs');
 const token = new URLSearchParams(location.search).get('t') || '';
 const pad = document.getElementById('pad');
 const flash = document.getElementById('flash');
@@ -52,19 +74,49 @@ function show(text, error) {
   flashTimer = setTimeout(() => { flash.classList.remove('show'); pad.classList.remove('error'); }, 700);
 }
 
-async function send(cmd) {
+// Buttons show the current mode / subtitle state; the Mac can change them too (M, V), so poll.
+function render(s) {
+  const ok = !!(s && s.ok);
+  modeBtn.disabled = !ok;
+  modeBtn.classList.toggle('repeat', ok && s.repeat);
+  modeBtn.innerHTML = (ok && s.repeat ? L.rep : L.cont) + '<small>' + L.modeKey + '</small>';
+  subsBtn.disabled = !ok || !s.hasSubs;
+  subsBtn.classList.toggle('on', ok && s.subs);
+  subsBtn.innerHTML = (!ok || !s.hasSubs ? L.subsNone : s.subs ? L.subsOn : L.subsOff) + '<small>' + L.subsKey + '</small>';
+}
+render(null);
+
+async function poll() {
+  if (document.visibilityState !== 'visible') return;
+  try {
+    const r = await fetch('/state?t=' + encodeURIComponent(token), { cache: 'no-store' });
+    render(await r.json());
+  } catch (e) { render(null); }
+}
+poll();
+setInterval(poll, 2000);
+document.addEventListener('visibilitychange', poll);
+
+modeBtn.addEventListener('click', () => send('mode', true));
+subsBtn.addEventListener('click', () => send('subs', true));
+
+async function send(cmd, quiet) {
   keepAwake();  // Safari may want a user gesture before it grants the lock
-  pad.classList.add('hit');
-  setTimeout(() => pad.classList.remove('hit'), 80);
+  if (!quiet) {
+    pad.classList.add('hit');
+    setTimeout(() => pad.classList.remove('hit'), 80);
+  }
   try {
     const r = await fetch('/cmd/' + cmd + '?t=' + encodeURIComponent(token), { method: 'POST', cache: 'no-store' });
     const s = await r.json();
-    if (!s.ok) { show(s.error === 'token' ? '주소를 다시 여세요' : '미디어 없음', true); return; }
+    render(s);
+    if (cmd === 'mode' || cmd === 'subs') return;
+    if (!s.ok) { show(s.error === 'token' ? L.token : L.nomedia, true); return; }
     if (cmd === 'play') show(s.playing ? '▶' : '❚❚');
     else if (cmd === 'prev') show('◀ ' + s.sentence);
     else show(s.sentence + ' ▶');
   } catch (e) {
-    show('연결 안 됨', true);
+    show(L.offline, true);
   }
 }
 

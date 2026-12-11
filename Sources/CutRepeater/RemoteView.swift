@@ -33,7 +33,7 @@ struct RemoteSheet: View {
                         Text("1. 아이폰을 Mac과 같은 Wi-Fi에 연결합니다.")
                         Text("2. 카메라로 QR을 찍어 Safari로 엽니다.")
                         Text("3. 공유 → 홈 화면에 추가 하면 앱처럼 전체 화면으로 열립니다.")
-                        Text("화면 아래 2/3: 탭 = 재생/정지(Space), ← 쓸기 = 이전 문장(A), → 쓸기 = 다음 문장(D)")
+                        Text("위 1/3: 연속/반복 모드, 자막 켜기/끄기. 아래 2/3: 탭 = 재생/정지(Space), ← 쓸기 = 이전 문장(A), → 쓸기 = 다음 문장(D)")
                             .foregroundStyle(.secondary)
                     }
                     .font(.callout)
