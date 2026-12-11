@@ -112,11 +112,11 @@ final class PlaybackController {
             forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main
         ) { [weak self] note in
             let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            MainActor.assumeIsolated { self?.failed(error?.localizedDescription ?? "재생 실패") }
+            MainActor.assumeIsolated { self?.failed(error?.localizedDescription ?? tr("재생 실패", "Playback failed")) }
         }
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard item.status == .failed else { return }
-            let message = item.error?.localizedDescription ?? "재생 실패"
+            let message = item.error?.localizedDescription ?? tr("재생 실패", "Playback failed")
             Task { @MainActor in self?.failed(message) }
         }
     }

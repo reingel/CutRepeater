@@ -4,6 +4,7 @@ import Foundation
 /// Probes the media, measures the audio and prints the sentence boundaries found.
 /// For YouTube it also prints where the subtitles came from and the first sentences;
 /// `--whisper` transcribes with faster-whisper (waiting for it) instead of using YouTube's captions.
+/// `--cache-check` compares the fresh analysis with the app's cached one (`EnvelopeCache`).
 enum SelfTest {
     static var input: MediaSource? {
         let args = CommandLine.arguments
@@ -48,6 +49,7 @@ enum SelfTest {
                                                            duration: video.duration) { _ in }
             }
             print(String(format: "envelope: %d hops in %.2fs", env.count, Date().timeIntervalSince(start)))
+            if args.contains("--cache-check") { cacheCheck(env, input: input, params: params, duration: info.duration) }
             print(String(format: "noise floor %.1f dB, threshold %.1f dB",
                          SentenceSplitter.noiseFloor(env), SentenceSplitter.threshold(env, params)))
             var cuts = SentenceSplitter.split(env, params: params, duration: info.duration)
@@ -67,6 +69,25 @@ enum SelfTest {
         } catch {
             print("error:", error.localizedDescription)
             return 1
+        }
+    }
+
+    /// The decoded analysis must survive the cache unchanged: a round trip through the file format,
+    /// and the app's cached file for this media if there is one.
+    private static func cacheCheck(_ env: Envelope, input: MediaSource, params: SplitParams, duration: Double) {
+        func same(_ a: Envelope, _ b: Envelope) -> Bool {
+            a.db == b.db && a.peak == b.peak && a.samples == b.samples
+                && SentenceSplitter.split(a, params: params, duration: duration)
+                    == SentenceSplitter.split(b, params: params, duration: duration)
+        }
+        let roundTrip = EnvelopeCache.decode(EnvelopeCache.encode(env))
+        print("cache round trip:", roundTrip.map { same(env, $0) ? "identical" : "DIFFERENT" } ?? "DECODE FAILED")
+        let t = Date()
+        if let cached = EnvelopeCache.load(for: input) {
+            print(String(format: "cache file: %@ (loaded in %.3fs)", same(env, cached) ? "identical" : "DIFFERENT",
+                         Date().timeIntervalSince(t)))
+        } else {
+            print("cache file: none")
         }
     }
 

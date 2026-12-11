@@ -35,11 +35,15 @@ struct CutRepeaterApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("열기…") { model.chooseFile() }
+                Button(tr("열기…", "Open…")) { model.chooseFile() }
                     .keyboardShortcut("o")
-                Button("YouTube 열기…") { model.showYouTubePrompt = true }
+                Button(tr("YouTube 열기…", "Open YouTube…")) { model.showYouTubePrompt = true }
                     .keyboardShortcut("u")
                 RecentMenu(model: model)
+                Divider()
+                Button(tr("아이폰 리모컨…", "iPhone Remote…")) { RemoteServer.shared.showSheet = true }
+                Divider()
+                Button(tr("파형 캐시 지우기", "Clear Waveform Cache")) { model.clearEnvelopeCache() }
             }
         }
     }
@@ -51,19 +55,19 @@ private struct RecentMenu: View {
     private let recent = RecentStore.shared
 
     var body: some View {
-        Menu("최근 항목 열기") {
+        Menu(tr("최근 항목 열기", "Open Recent")) {
             ForEach(recent.items) { item in
                 Button {
                     model.openRecent(item)
                 } label: {
                     // Missing files stay listed (dimmed text); choosing one removes it.
-                    Label(item.mediaSource?.isMissing == true ? "\(item.title) (없음)" : item.title,
+                    Label(item.mediaSource?.isMissing == true ? tr("\(item.title) (없음)", "\(item.title) (missing)") : item.title,
                           systemImage: item.isYouTube ? "play.rectangle" : "doc")
                 }
             }
             if !recent.items.isEmpty {
                 Divider()
-                Button("목록 지우기") { recent.clear() }
+                Button(tr("목록 지우기", "Clear Menu")) { recent.clear() }
             }
         }
         .disabled(recent.items.isEmpty)

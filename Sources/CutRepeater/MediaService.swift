@@ -164,12 +164,12 @@ enum MediaService {
             "-v", "error", "-print_format", "json", "-show_format", "-show_streams", url.path,
         ])
         guard let json = try JSONSerialization.jsonObject(with: result.stdout) as? [String: Any] else {
-            throw FFmpegError.failed(tool: "ffprobe", status: 0, message: "출력을 해석할 수 없습니다.")
+            throw FFmpegError.failed(tool: "ffprobe", status: 0, message: tr("출력을 해석할 수 없습니다.", "Couldn't read the output."))
         }
         let format = json["format"] as? [String: Any] ?? [:]
         let streams = json["streams"] as? [[String: Any]] ?? []
         guard streams.contains(where: { $0["codec_type"] as? String == "audio" }) else {
-            throw FFmpegError.failed(tool: "ffprobe", status: 0, message: "오디오 스트림이 없습니다.")
+            throw FFmpegError.failed(tool: "ffprobe", status: 0, message: tr("오디오 스트림이 없습니다.", "No audio stream."))
         }
         func num(_ any: Any?) -> Double? {
             if let s = any as? String { return Double(s) }

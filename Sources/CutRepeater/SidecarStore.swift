@@ -14,6 +14,8 @@ struct Sidecar: Codable {
     var position: Double?
     /// Sentences marked with X (one flag per sentence).
     var skipped: [Bool]?
+    /// Bookmarked sentences (B), one flag per sentence.
+    var bookmarked: [Bool]?
     /// YouTube: the subtitles the cuts were made from ("youtube:en", "auto:en", "whisper:small").
     var subtitleSource: String?
 }

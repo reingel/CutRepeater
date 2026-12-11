@@ -8,9 +8,9 @@ enum FFmpegError: LocalizedError {
         switch self {
         case .notFound(let tool):
             let install = tool == "yt-dlp" ? "brew install yt-dlp" : "brew install ffmpeg"
-            return "\(tool)를 찾을 수 없습니다. 터미널에서 '\(install)'로 설치하세요."
+            return tr("\(tool)를 찾을 수 없습니다. 터미널에서 '\(install)'로 설치하세요.", "\(tool) not found. Install it in Terminal with '\(install)'.")
         case .failed(let tool, let status, let message):
-            return "\(tool) 실행 실패 (코드 \(status))\n\(message)"
+            return tr("\(tool) 실행 실패 (코드 \(status))\n\(message)", "\(tool) failed (code \(status))\n\(message)")
         }
     }
 }

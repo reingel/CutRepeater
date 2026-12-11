@@ -27,9 +27,12 @@ final class ProjectModel {
         didSet {
             playback.cuts = cuts
             updateBounds()
-            // Edits adjust `skipped` first; this only guards against a mismatch.
+            // Edits adjust `skipped` / `bookmarked` first; this only guards against a mismatch.
             if skipped.count != cuts.count + 1 {
                 skipped = Array((skipped + Array(repeating: false, count: cuts.count + 1)).prefix(cuts.count + 1))
+            }
+            if bookmarked.count != cuts.count + 1 {
+                bookmarked = Array((bookmarked + Array(repeating: false, count: cuts.count + 1)).prefix(cuts.count + 1))
             }
             scheduleSave()
         }
@@ -38,6 +41,9 @@ final class ProjectModel {
     /// navigation (↑/↓, A/D) passes over. Continuous playback and number clicks still play them.
     private(set) var skipped: [Bool] = [false] { didSet { scheduleSave() } }
     var skippedCount: Int { skipped.filter { $0 }.count }
+    /// One flag per sentence: sentences bookmarked with B, tinted on the timeline.
+    private(set) var bookmarked: [Bool] = [false] { didSet { scheduleSave() } }
+    var bookmarkedCount: Int { bookmarked.filter { $0 }.count }
     var selectedCut: Int?
     var params = SplitParams() { didSet { scheduleSave() } }
     /// Boundaries were changed by hand since the last automatic split.
@@ -56,7 +62,13 @@ final class ProjectModel {
     // Timeline zoom (1 = whole file in as few rows as fit the sentence numbers)
     /// Zoom levels 1×, 2×, 3×, 4× (whole steps only).
     static let zoomRange = 1.0...4.0
-    var zoom: Double = 1
+    /// Remembered across launches (UserDefaults `timelineZoom`).
+    var zoom: Double = {
+        let saved = UserDefaults.standard.double(forKey: "timelineZoom")
+        return ProjectModel.zoomRange.contains(saved) ? saved : 1
+    }() {
+        didSet { UserDefaults.standard.set(zoom, forKey: "timelineZoom") }
+    }
     /// The timeline's frame in window coordinates (AppKit, bottom-left origin), for wheel zooming.
     @ObservationIgnored var timelineFrame: CGRect = .zero
 
@@ -116,7 +128,7 @@ final class ProjectModel {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = MediaService.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
-        panel.message = "영상(.mp4) 또는 음성(.mp3) 파일을 선택하세요"
+        panel.message = tr("영상(.mp4) 또는 음성(.mp3) 파일을 선택하세요", "Choose a video (.mp4) or audio (.mp3) file")
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
 
@@ -129,7 +141,7 @@ final class ProjectModel {
         guard let source = item.mediaSource else { return }
         if source.isMissing {
             RecentStore.shared.remove(source)
-            errorMessage = "파일을 찾을 수 없습니다: \(source.persistString)\n최근 항목에서 지웠습니다."
+            errorMessage = tr("파일을 찾을 수 없습니다: \(source.persistString)\n최근 항목에서 지웠습니다.", "File not found: \(source.persistString)\nIt was removed from Open Recent.")
             return
         }
         open(source)
@@ -165,6 +177,7 @@ final class ProjectModel {
         subtitleSource = nil
         captionLanguage = nil
         skipped = [false]
+        bookmarked = [false]
         cuts = []
         selectedCut = nil
         edited = false
@@ -179,10 +192,10 @@ final class ProjectModel {
 
     private func openFile(_ url: URL) {
         let source = MediaSource.file(url)
-        runMain("여는 중") { [self] in
+        runMain(tr("여는 중", "Opening")) { [self] in
             let info = try await MediaService.probe(url)
             guard info.duration > 0 else {
-                throw FFmpegError.failed(tool: "ffprobe", status: 0, message: "재생 길이를 알 수 없습니다.")
+                throw FFmpegError.failed(tool: "ffprobe", status: 0, message: tr("재생 길이를 알 수 없습니다.", "Unknown duration."))
             }
             self.info = info
             playback.duration = info.duration
@@ -194,9 +207,8 @@ final class ProjectModel {
             let saved = restore(SidecarStore.load(for: source), duration: info.duration)
             restoring = false
 
-            busy = "파형 분석 중"
-            let env = try await MediaService.audioEnvelope(url, duration: info.duration) { p in
-                Task { @MainActor [weak self] in self?.progress = p }
+            let env = try await loadEnvelope(source, label: tr("파형 분석 중", "Analyzing the waveform")) { report in
+                try await MediaService.audioEnvelope(url, duration: info.duration, onProgress: report)
             }
             guard self.source == source else { return }
             envelope = env
@@ -208,7 +220,7 @@ final class ProjectModel {
 
     private func openYouTube(_ id: String) {
         let source = MediaSource.youtube(id: id)
-        runMain("YouTube 영상 정보 가져오는 중") { [self] in
+        runMain(tr("YouTube 영상 정보 가져오는 중", "Getting the YouTube video info")) { [self] in
             let video = try await YouTubeService.resolve(id)
             youtube = video
             info = video.info
@@ -220,17 +232,17 @@ final class ProjectModel {
             let saved = restore(SidecarStore.load(for: source), duration: video.duration)
             restoring = false
 
-            busy = "자막 가져오는 중"
+            busy = tr("자막 가져오는 중", "Getting subtitles")
             let needsWhisper = await loadYouTubeSubtitles(video, preferred: saved?.subtitleSource)
             guard self.source == source else { return }
 
-            busy = "파형 분석 중 (스트림)"
-            progress = 0
-            if let audio = video.analysisAudioURL {
-                let env = try await MediaService.audioEnvelope(
-                    input: audio.absoluteString, headers: video.headers, duration: video.duration
-                ) { p in
-                    Task { @MainActor [weak self] in self?.progress = p }
+            if let cached = EnvelopeCache.load(for: source) {
+                envelope = cached
+                finishOpening(saved: saved)
+            } else if let audio = video.analysisAudioURL {
+                let env = try await loadEnvelope(source, label: tr("파형 분석 중 (스트림)", "Analyzing the waveform (stream)")) { report in
+                    try await MediaService.audioEnvelope(input: audio.absoluteString, headers: video.headers,
+                                                         duration: video.duration, onProgress: report)
                 }
                 guard self.source == source else { return }
                 envelope = env
@@ -238,13 +250,34 @@ final class ProjectModel {
             }
             if needsWhisper { startWhisper() }
 
-            busy = "타임라인 생성 중"
+            busy = tr("타임라인 생성 중", "Building the timeline")
             progress = nil
             try await YouTubeService.storyboardFrames(video) { [weak self] tiles in
                 guard let self, self.source == source else { return }
                 self.frames = (self.frames + tiles).sorted { $0.time < $1.time }
             }
         }
+    }
+
+    /// The waveform analysis: from `EnvelopeCache` when this media was analysed before, otherwise
+    /// decoded (showing `label` and progress) and then cached.
+    private func loadEnvelope(_ source: MediaSource, label: String,
+                              decode: (@escaping @Sendable (Double) -> Void) async throws -> Envelope) async throws -> Envelope {
+        if let cached = EnvelopeCache.load(for: source) { return cached }
+        busy = label
+        progress = 0
+        let env = try await decode { [weak self] p in
+            Task { @MainActor in self?.progress = p }
+        }
+        EnvelopeCache.save(env, for: source)
+        return env
+    }
+
+    /// Empties the waveform cache (File menu).
+    func clearEnvelopeCache() {
+        let bytes = EnvelopeCache.clear()
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        infoMessage = tr("파형 캐시를 지웠습니다 (\(size)).", "Cleared the waveform cache (\(size)).")
     }
 
     /// Applies a saved project (settings, cuts, X marks, position). Returns it.
@@ -254,6 +287,7 @@ final class ProjectModel {
         repeatMode = saved.repeatMode
         cuts = saved.cuts.filter { $0 > 0 && $0 < duration }.sorted()
         if let s = saved.skipped, s.count == cuts.count + 1 { skipped = s }
+        if let b = saved.bookmarked, b.count == cuts.count + 1 { bookmarked = b }
         edited = saved.edited
         if let p = saved.position, p > 0, p < duration - 0.5 {
             playback.seek(to: p)
@@ -266,8 +300,8 @@ final class ProjectModel {
         if saved == nil {
             split()
         } else {
-            let resumed = playback.currentTime > 0 ? " \(formatTime(playback.currentTime))부터 이어서 봅니다." : ""
-            infoMessage = "저장된 문장 구분선 \(cuts.count)개를 불러왔습니다." + resumed + subtitleNote
+            let resumed = playback.currentTime > 0 ? tr(" \(formatTime(playback.currentTime))부터 이어서 봅니다.", " Continuing from \(formatTime(playback.currentTime)).") : ""
+            infoMessage = tr("저장된 문장 구분선 \(cuts.count)개를 불러왔습니다.", "Loaded \(cuts.count) saved boundaries.") + resumed + subtitleNote
         }
     }
 
@@ -281,7 +315,7 @@ final class ProjectModel {
         frames = (0..<count).map {
             TimedFrame(time: MediaService.timelineFrameTime($0, count: count, duration: info.duration))
         }
-        busy = "타임라인 생성 중"
+        busy = tr("타임라인 생성 중", "Building the timeline")
         progress = 0
         var done = 0
         let source = MediaSource.file(url)
@@ -307,9 +341,9 @@ final class ProjectModel {
         let parts = tag.split(separator: ":", maxSplits: 1).map(String.init)
         let value = parts.count > 1 ? parts[1] : ""
         switch parts.first {
-        case "youtube": return "YouTube 자막 (\(value)) → 문장 단위"
-        case "auto": return "YouTube 자동 자막 (\(value)) → 문장 단위"
-        case "whisper": return "Whisper \(value) 받아쓰기 → 문장 단위"
+        case "youtube": return tr("YouTube 자막 (\(value)) → 문장 단위", "YouTube subtitles (\(value)) → sentences")
+        case "auto": return tr("YouTube 자동 자막 (\(value)) → 문장 단위", "YouTube auto subtitles (\(value)) → sentences")
+        case "whisper": return tr("Whisper \(value) 받아쓰기 → 문장 단위", "Whisper \(value) transcript → sentences")
         default: return tag
         }
     }
@@ -330,7 +364,7 @@ final class ProjectModel {
             } catch is CancellationError {
                 return false
             } catch {
-                infoMessage = "자막을 받지 못했습니다: \(error.localizedDescription)"
+                infoMessage = tr("자막을 받지 못했습니다: \(error.localizedDescription)", "Couldn't get the subtitles: \(error.localizedDescription)")
             }
         }
         let localIsWeak = words.isEmpty || (choice?.isAuto == true && SentenceSegmenter.needsWhisper(words))
@@ -365,7 +399,7 @@ final class ProjectModel {
             applyWhisper(cached)
             return
         }
-        whisperPhase = "받아쓰기 준비"
+        whisperPhase = tr("받아쓰기 준비", "Preparing to transcribe")
         whisperProgress = nil
         let language = captionLanguage
         let report: @Sendable (String, Double?) -> Void = { [weak self] phase, p in
@@ -387,7 +421,7 @@ final class ProjectModel {
                 guard let self, !Task.isCancelled, self.source == source else { return }
                 self.finishWhisper()
                 if !(error is CancellationError) {
-                    self.infoMessage = "Whisper 받아쓰기 실패: \(error.localizedDescription)"
+                    self.infoMessage = tr("Whisper 받아쓰기 실패: \(error.localizedDescription)", "Whisper transcription failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -397,10 +431,10 @@ final class ProjectModel {
         setSubtitles(words, tag: WhisperService.sourceTag)
         if envelope == nil { return }
         if edited {
-            infoMessage = "Whisper 받아쓰기를 마쳤습니다. 손으로 고친 구분선이 있어 Split(⌘K)으로 다시 나누세요."
+            infoMessage = tr("Whisper 받아쓰기를 마쳤습니다. 손으로 고친 구분선이 있어 Split(⌘K)으로 다시 나누세요.", "Whisper transcription finished. Boundaries were edited by hand, so press Split (⌘K) to split again.")
         } else {
             split()
-            infoMessage = "Whisper 받아쓰기로 문장 \(sentenceCount)개로 다시 나눴습니다." + subtitleNote
+            infoMessage = tr("Whisper 받아쓰기로 문장 \(sentenceCount)개로 다시 나눴습니다.", "Split again into \(sentenceCount) sentences from the Whisper transcript.") + subtitleNote
         }
         scheduleSave()
     }
@@ -424,17 +458,17 @@ final class ProjectModel {
     /// resolve again and continue at the same place, the second time with the progressive streams.
     private func recoverStream(_ message: String) {
         guard case .youtube(let id)? = source, let current = youtube else {
-            errorMessage = "재생 오류: \(message)"
+            errorMessage = tr("재생 오류: \(message)", "Playback error: \(message)")
             return
         }
         guard streamRecoveries < 3 else {
-            errorMessage = "YouTube 스트림 재생에 계속 실패합니다: \(message)"
+            errorMessage = tr("YouTube 스트림 재생에 계속 실패합니다: \(message)", "The YouTube stream keeps failing: \(message)")
             return
         }
         streamRecoveries += 1
         let progressive = streamRecoveries >= 2 || current.hlsURL == nil
         let source = MediaSource.youtube(id: id)
-        infoMessage = "스트림을 다시 연결하는 중…"
+        infoMessage = tr("스트림을 다시 연결하는 중…", "Reconnecting the stream…")
         Task { [weak self] in
             do {
                 let video = try await YouTubeService.resolve(id)
@@ -443,9 +477,9 @@ final class ProjectModel {
                 guard self.source == source else { return }
                 self.youtube = video
                 self.playback.load(item: item)
-                self.infoMessage = "스트림을 다시 연결했습니다."
+                self.infoMessage = tr("스트림을 다시 연결했습니다.", "Stream reconnected.")
             } catch {
-                self?.errorMessage = "스트림을 다시 연결하지 못했습니다: \(error.localizedDescription)"
+                self?.errorMessage = tr("스트림을 다시 연결하지 못했습니다: \(error.localizedDescription)", "Couldn't reconnect the stream: \(error.localizedDescription)")
             }
         }
     }
@@ -457,10 +491,10 @@ final class ProjectModel {
         guard envelope != nil else { return }
         if edited {
             let alert = NSAlert()
-            alert.messageText = "손으로 고친 구분선이 있습니다"
-            alert.informativeText = "다시 분리하면 지금 구분선을 모두 새로 만듭니다. 계속할까요?"
-            alert.addButton(withTitle: "다시 분리")
-            alert.addButton(withTitle: "취소")
+            alert.messageText = tr("손으로 고친 구분선이 있습니다", "Boundaries were edited by hand")
+            alert.informativeText = tr("다시 분리하면 지금 구분선을 모두 새로 만듭니다. 계속할까요?", "Splitting again replaces all current boundaries. Continue?")
+            alert.addButton(withTitle: tr("다시 분리", "Split Again"))
+            alert.addButton(withTitle: tr("취소", "Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         split()
@@ -473,26 +507,30 @@ final class ProjectModel {
             new = SentenceSplitter.addSubtitleBoundaries(new, subtitles: subtitles, env: envelope,
                                                          params: params, duration: duration)
         }
-        // Keep X marks: a new sentence is marked if its middle lies in a marked old one.
-        let oldBounds = [0.0] + cuts + [duration], oldSkipped = skipped
+        // Keep X marks and bookmarks: a new sentence is marked if its middle lies in a marked old one.
+        let oldBounds = [0.0] + cuts + [duration]
         let newBounds = [0.0] + new + [duration]
-        let marks = zip(newBounds, newBounds.dropFirst()).map { a, b -> Bool in
-            let mid = (a + b) / 2
-            let i = (oldBounds.dropFirst().firstIndex(where: { mid < $0 }) ?? oldBounds.count - 1) - 1
-            return oldSkipped.indices.contains(i) && oldSkipped[i]
+        func carry(_ old: [Bool]) -> [Bool] {
+            zip(newBounds, newBounds.dropFirst()).map { a, b -> Bool in
+                let mid = (a + b) / 2
+                let i = (oldBounds.dropFirst().firstIndex(where: { mid < $0 }) ?? oldBounds.count - 1) - 1
+                return old.indices.contains(i) && old[i]
+            }
         }
+        let marks = carry(skipped), marks2 = carry(bookmarked)
         cuts = new
         skipped = marks
+        bookmarked = marks2
         selectedCut = nil
         edited = false
         scheduleSave()
-        infoMessage = "문장 \(sentenceCount)개로 나눴습니다. 구분선은 드래그·키보드로 고칠 수 있습니다." + subtitleNote
+        infoMessage = tr("문장 \(sentenceCount)개로 나눴습니다. 구분선은 드래그·키보드로 고칠 수 있습니다.", "Split into \(sentenceCount) sentences. Fix boundaries by dragging or with the keyboard.") + subtitleNote
     }
 
     private var subtitleNote: String {
         subtitles.map {
-            isYouTube ? " 자막을 문장 \($0.cues.count)개로 정리했습니다 (V: 보기/숨기기)."
-                      : " 자막 \($0.cues.count)개를 불러왔습니다 (V: 보기/숨기기)."
+            isYouTube ? tr(" 자막을 문장 \($0.cues.count)개로 정리했습니다 (V: 보기/숨기기).", " Subtitles regrouped into \($0.cues.count) sentences (V: show/hide).")
+                      : tr(" 자막 \($0.cues.count)개를 불러왔습니다 (V: 보기/숨기기).", " Loaded \($0.cues.count) subtitles (V: show/hide).")
         } ?? ""
     }
 
@@ -515,6 +553,7 @@ final class ProjectModel {
         guard !cuts.contains(where: { abs($0 - time) < Self.minGap }) else { return nil }
         let segment = segmentIndex(at: time)
         skipped.insert(skipped[segment], at: segment + 1)  // both halves keep the mark
+        bookmarked.insert(bookmarked[segment], at: segment + 1)
         var new = cuts
         new.append(time)
         new.sort()
@@ -540,6 +579,9 @@ final class ProjectModel {
         // The merged sentence stays marked only if both halves were.
         skipped[index] = skipped[index] && skipped[index + 1]
         skipped.remove(at: index + 1)
+        // A bookmark is kept if either half had one.
+        bookmarked[index] = bookmarked[index] || bookmarked[index + 1]
+        bookmarked.remove(at: index + 1)
         cuts.remove(at: index)
         selectedCut = nil
         markEdited()
@@ -612,8 +654,8 @@ final class ProjectModel {
             let dir = offset > 0 ? 1 : -1
             while (0...cuts.count).contains(target), skipped[target] { target += dir }
             guard (0...cuts.count).contains(target) else {
-                infoMessage = dir > 0 ? "뒤에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다)."
-                                      : "앞에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다)."
+                infoMessage = dir > 0 ? tr("뒤에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다).", "No sentence to play after this one (sentences marked X are passed over).")
+                                      : tr("앞에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다).", "No sentence to play before this one (sentences marked X are passed over).")
                 return
             }
         }
@@ -628,6 +670,16 @@ final class ProjectModel {
 
     func toggleSkipAtPlayhead() {
         toggleSkip(currentSegment)
+    }
+
+    /// Bookmarks / unbookmarks a sentence (B).
+    func toggleBookmark(_ i: Int) {
+        guard bookmarked.indices.contains(i) else { return }
+        bookmarked[i].toggle()
+    }
+
+    func toggleBookmarkAtPlayhead() {
+        toggleBookmark(currentSegment)
     }
 
     /// Moves to the start of sentence `i` and plays from there.
@@ -683,11 +735,12 @@ final class ProjectModel {
         saveTask = nil
         guard let source, envelope != nil || !cuts.isEmpty else { return }
         let sidecar = Sidecar(cuts: cuts, params: params, repeatMode: repeatMode, edited: edited,
-                              position: playback.currentTime, skipped: skipped, subtitleSource: subtitleSource)
+                              position: playback.currentTime, skipped: skipped, bookmarked: bookmarked,
+                              subtitleSource: subtitleSource)
         do {
             try SidecarStore.save(sidecar, for: source)
         } catch {
-            infoMessage = "구분선을 저장하지 못했습니다: \(error.localizedDescription)"
+            infoMessage = tr("구분선을 저장하지 못했습니다: \(error.localizedDescription)", "Couldn't save the boundaries: \(error.localizedDescription)")
         }
     }
 
