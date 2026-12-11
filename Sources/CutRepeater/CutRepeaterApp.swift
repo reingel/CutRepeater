@@ -42,6 +42,8 @@ struct CutRepeaterApp: App {
                 RecentMenu(model: model)
                 Divider()
                 Button(tr("아이폰 리모컨…", "iPhone Remote…")) { RemoteServer.shared.showSheet = true }
+                Divider()
+                Button(tr("파형 캐시 지우기", "Clear Waveform Cache")) { model.clearEnvelopeCache() }
             }
         }
     }

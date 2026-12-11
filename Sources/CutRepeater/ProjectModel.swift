@@ -201,9 +201,8 @@ final class ProjectModel {
             let saved = restore(SidecarStore.load(for: source), duration: info.duration)
             restoring = false
 
-            busy = tr("파형 분석 중", "Analyzing the waveform")
-            let env = try await MediaService.audioEnvelope(url, duration: info.duration) { p in
-                Task { @MainActor [weak self] in self?.progress = p }
+            let env = try await loadEnvelope(source, label: tr("파형 분석 중", "Analyzing the waveform")) { report in
+                try await MediaService.audioEnvelope(url, duration: info.duration, onProgress: report)
             }
             guard self.source == source else { return }
             envelope = env
@@ -231,13 +230,13 @@ final class ProjectModel {
             let needsWhisper = await loadYouTubeSubtitles(video, preferred: saved?.subtitleSource)
             guard self.source == source else { return }
 
-            busy = tr("파형 분석 중 (스트림)", "Analyzing the waveform (stream)")
-            progress = 0
-            if let audio = video.analysisAudioURL {
-                let env = try await MediaService.audioEnvelope(
-                    input: audio.absoluteString, headers: video.headers, duration: video.duration
-                ) { p in
-                    Task { @MainActor [weak self] in self?.progress = p }
+            if let cached = EnvelopeCache.load(for: source) {
+                envelope = cached
+                finishOpening(saved: saved)
+            } else if let audio = video.analysisAudioURL {
+                let env = try await loadEnvelope(source, label: tr("파형 분석 중 (스트림)", "Analyzing the waveform (stream)")) { report in
+                    try await MediaService.audioEnvelope(input: audio.absoluteString, headers: video.headers,
+                                                         duration: video.duration, onProgress: report)
                 }
                 guard self.source == source else { return }
                 envelope = env
@@ -252,6 +251,27 @@ final class ProjectModel {
                 self.frames = (self.frames + tiles).sorted { $0.time < $1.time }
             }
         }
+    }
+
+    /// The waveform analysis: from `EnvelopeCache` when this media was analysed before, otherwise
+    /// decoded (showing `label` and progress) and then cached.
+    private func loadEnvelope(_ source: MediaSource, label: String,
+                              decode: (@escaping @Sendable (Double) -> Void) async throws -> Envelope) async throws -> Envelope {
+        if let cached = EnvelopeCache.load(for: source) { return cached }
+        busy = label
+        progress = 0
+        let env = try await decode { [weak self] p in
+            Task { @MainActor in self?.progress = p }
+        }
+        EnvelopeCache.save(env, for: source)
+        return env
+    }
+
+    /// Empties the waveform cache (File menu).
+    func clearEnvelopeCache() {
+        let bytes = EnvelopeCache.clear()
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        infoMessage = tr("파형 캐시를 지웠습니다 (\(size)).", "Cleared the waveform cache (\(size)).")
     }
 
     /// Applies a saved project (settings, cuts, X marks, position). Returns it.
