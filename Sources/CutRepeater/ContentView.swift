@@ -318,6 +318,7 @@ struct ContentView: View {
             ("← / →", tr("커서 미세 이동 (1프레임 · 0.01초)", "Nudge the cursor (1 frame · 0.01 s)")),
             ("⌘ + ← / →", tr("커서 1초 이동", "Move the cursor 1 s")),
             (tr("⌘ + 휠, 핀치", "⌘ + wheel, pinch"), tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
+            ("⇧ + + / −", tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
             ("⇧ + ← / →", tr("이전 / 다음 구분선으로 이동 후 정지 (선택)", "Go to the previous / next boundary, stop and select it")),
         ]),
         (tr("구분선", "Boundaries"), [
@@ -463,6 +464,10 @@ struct ContentView: View {
         if keyCode == 51 || keyCode == 117 {  // ⌘ + delete / forward delete: remove the selected boundary
             guard mods == .command else { return false }
             model.removeSelectedCut()
+            return true
+        }
+        if mods == .shift, [24, 27, 69, 78].contains(keyCode) {  // ⇧ + '+' / '-' (also keypad): timeline zoom
+            model.zoom(steps: keyCode == 24 || keyCode == 69 ? 1 : -1)
             return true
         }
         guard !mods.contains(.command), !mods.contains(.option), !shift else { return false }
