@@ -1,10 +1,11 @@
 /// The iPhone remote page served by `RemoteServer`. The top third holds two toggles — continuous /
 /// repeat mode (M) and subtitles on / off (V); the bottom two thirds take gestures — tap = Space
 /// (play / pause), swipe left = A (previous), swipe right = D (next).
+/// Text follows the phone's language (Korean or English).
 enum RemotePage {
     static let html = #"""
 <!DOCTYPE html>
-<html lang="ko">
+<html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -13,7 +14,7 @@ enum RemotePage {
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="CutRepeater">
 <meta name="theme-color" content="#000000">
-<title>CutRepeater 리모컨</title>
+<title>CutRepeater</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
     overscroll-behavior: none; -webkit-user-select: none; user-select: none;
@@ -53,11 +54,17 @@ enum RemotePage {
   <div id="hint"></div>
 </div>
 <script>
-const L = {
+const ko = (navigator.language || '').toLowerCase().startsWith('ko');
+const L = ko ? {
   hint: '탭 재생/정지 · ← 이전 문장 · 다음 문장 →', cont: '연속 재생', rep: '반복 재생', modeKey: 'M',
   subsOn: '자막 켬', subsOff: '자막 끔', subsNone: '자막 없음', subsKey: 'V',
   token: '주소를 다시 여세요', nomedia: '미디어 없음', offline: '연결 안 됨'
+} : {
+  hint: 'Tap play/pause · ← previous · next →', cont: 'Continuous', rep: 'Repeat', modeKey: 'M',
+  subsOn: 'Subtitles on', subsOff: 'Subtitles off', subsNone: 'No subtitles', subsKey: 'V',
+  token: 'Open the address again', nomedia: 'No media', offline: 'Not connected'
 };
+document.documentElement.lang = ko ? 'ko' : 'en';
 document.getElementById('hint').textContent = L.hint;
 const modeBtn = document.getElementById('mode');
 const subsBtn = document.getElementById('subs');

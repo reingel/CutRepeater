@@ -6,8 +6,8 @@ enum WhisperError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .pythonNotFound:
-            "faster-whisper가 설치된 python3를 찾지 못했습니다. 'pip install faster-whisper'로 설치하거나 "
-                + "CUTREPEATER_PYTHON 환경변수로 python 경로를 지정하세요."
+            tr("faster-whisper가 설치된 python3를 찾지 못했습니다. 'pip install faster-whisper'로 설치하거나 ", "No python3 with faster-whisper found. Install it with 'pip install faster-whisper' or ")
+                + tr("CUTREPEATER_PYTHON 환경변수로 python 경로를 지정하세요.", "set the python path in the CUTREPEATER_PYTHON environment variable.")
         }
     }
 }
@@ -78,26 +78,26 @@ os.replace(tmp, out)
             try? FileManager.default.removeItem(at: scriptURL)
         }
 
-        onProgress("오디오 준비", nil)
+        onProgress(tr("오디오 준비", "Preparing audio"), nil)
         _ = try await FFmpeg.runWithProgress(
             MediaService.httpInputArgs(headers) +
             ["-v", "error", "-y", "-i", audioURL.absoluteString, "-vn", "-ac", "1", "-ar", "16000", wav.path]
         ) { t in
-            if duration > 0 { onProgress("오디오 준비", min(1, t / duration)) }
+            if duration > 0 { onProgress(tr("오디오 준비", "Preparing audio"), min(1, t / duration)) }
         }
 
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-        onProgress("받아쓰기", 0)
+        onProgress(tr("받아쓰기", "Transcribing"), 0)
         // nice: transcription runs in the background while the user keeps studying.
         _ = try await FFmpeg.run("/usr/bin/nice", ["-n", "10", python, scriptURL.path, wav.path,
                                                    outputURL(id).path, model, language ?? ""],
                                  onStdoutLine: { line in
                                      if line.hasPrefix("P "), let t = Double(line.dropFirst(2)), duration > 0 {
-                                         onProgress("받아쓰기", min(1, t / duration))
+                                         onProgress(tr("받아쓰기", "Transcribing"), min(1, t / duration))
                                      }
                                  })
         guard let words = cached(id) else {
-            throw FFmpegError.failed(tool: "faster-whisper", status: 0, message: "받아쓴 단어가 없습니다.")
+            throw FFmpegError.failed(tool: "faster-whisper", status: 0, message: tr("받아쓴 단어가 없습니다.", "The transcript has no words."))
         }
         return words
     }

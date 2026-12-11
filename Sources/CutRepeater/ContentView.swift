@@ -31,9 +31,9 @@ struct ContentView: View {
         }
         .frame(minWidth: 980, minHeight: 600)
         .navigationTitle(model.displayTitle ?? "CutRepeater")
-        .alert("오류", isPresented: Binding(get: { model.errorMessage != nil },
+        .alert(tr("오류", "Error"), isPresented: Binding(get: { model.errorMessage != nil },
                                            set: { if !$0 { model.errorMessage = nil } })) {
-            Button("확인") { model.errorMessage = nil }
+            Button(tr("확인", "OK")) { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")
         }
@@ -111,9 +111,9 @@ struct ContentView: View {
                 if model.source == nil && !model.isBusy {
                     VStack(spacing: 10) {
                         Image(systemName: "waveform").font(.system(size: 48))
-                        Text("Open 버튼(⌘O)으로 영상(.mp4) 또는 음성(.mp3) 파일을 열거나 창에 끌어다 놓으세요")
-                        Text("YouTube 링크는 YouTube 버튼(⌘U)으로 엽니다 (내려받지 않고 바로 재생)")
-                        Text("쉼(무음)을 찾아 문장 단위로 나누고, 반복 재생으로 한 문장씩 들을 수 있습니다")
+                        Text(tr("Open 버튼(⌘O)으로 영상(.mp4) 또는 음성(.mp3) 파일을 열거나 창에 끌어다 놓으세요", "Open a video (.mp4) or audio (.mp3) file with the Open button (⌘O), or drop it on the window"))
+                        Text(tr("YouTube 링크는 YouTube 버튼(⌘U)으로 엽니다 (내려받지 않고 바로 재생)", "Open YouTube links with the YouTube button (⌘U); they play right away without downloading"))
+                        Text(tr("쉼(무음)을 찾아 문장 단위로 나누고, 반복 재생으로 한 문장씩 들을 수 있습니다", "Pauses split the audio into sentences, and repeat mode plays one sentence at a time"))
                             .font(.callout)
                         if !recent.items.isEmpty {
                             RecentList(items: Array(recent.items.prefix(8))) { model.openRecent($0) }
@@ -158,16 +158,16 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 8) {
                 // ⌘O / ⌘U live in the File menu (with Open Recent).
-                PanelButton(title: "Open", subtitle: "영상·음성 열기", systemImage: "folder", shortcut: "⌘O") {
+                PanelButton(title: "Open", subtitle: tr("영상·음성 열기", "Open video or audio"), systemImage: "folder", shortcut: "⌘O") {
                     model.chooseFile()
                 }
 
-                PanelButton(title: "YouTube", subtitle: "링크로 바로 재생", systemImage: "play.rectangle",
+                PanelButton(title: "YouTube", subtitle: tr("링크로 바로 재생", "Play from a link"), systemImage: "play.rectangle",
                             shortcut: "⌘U") {
                     model.showYouTubePrompt = true
                 }
 
-                PanelButton(title: "Split", subtitle: "문장 단위로 다시 나누기", systemImage: "scissors",
+                PanelButton(title: "Split", subtitle: tr("문장 단위로 다시 나누기", "Split into sentences again"), systemImage: "scissors",
                             shortcut: "⌘K") {
                     model.resplit()
                 }
@@ -176,42 +176,42 @@ struct ContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("재생 모드").font(.callout.weight(.medium))
-                Picker("재생 모드", selection: Binding(get: { model.repeatMode },
+                Text(tr("재생 모드", "Playback mode")).font(.callout.weight(.medium))
+                Picker(tr("재생 모드", "Playback mode"), selection: Binding(get: { model.repeatMode },
                                                     set: { model.repeatMode = $0 })) {
-                    Text("연속 재생").tag(false)
-                    Text("반복 재생").tag(true)
+                    Text(tr("연속 재생", "Continuous")).tag(false)
+                    Text(tr("반복 재생", "Repeat")).tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .help("M 키로 바꿉니다. 반복 재생은 구분선에서 멈추고 그 문장의 처음으로 돌아갑니다.")
-                Text(model.repeatMode ? "구분선에서 멈추고 문장 처음으로 돌아갑니다" : "구분선을 무시하고 계속 재생합니다")
+                .help(tr("M 키로 바꿉니다. 반복 재생은 구분선에서 멈추고 그 문장의 처음으로 돌아갑니다.", "Switch with M. Repeat stops at each boundary and goes back to the start of the sentence."))
+                Text(model.repeatMode ? tr("구분선에서 멈추고 문장 처음으로 돌아갑니다", "Stops at each boundary and goes back to the sentence start") : tr("구분선을 무시하고 계속 재생합니다", "Plays straight through, ignoring boundaries"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("문장 나누기").font(.callout.weight(.medium))
-                ParamSlider(title: "무음 기준", value: $model.params.thresholdOffset, range: 4...30, step: 1,
+                Text(tr("문장 나누기", "Sentence splitting")).font(.callout.weight(.medium))
+                ParamSlider(title: tr("무음 기준", "Silence level"), value: $model.params.thresholdOffset, range: 4...30, step: 1,
                             format: { "+\(Int($0)) dB" },
-                            help: "잡음 수준보다 이만큼 작은 소리까지 쉼으로 봅니다. 높이면 문장이 더 잘게 나뉩니다.",
+                            help: tr("잡음 수준보다 이만큼 작은 소리까지 쉼으로 봅니다. 높이면 문장이 더 잘게 나뉩니다.", "Sound within this many dB of the noise floor counts as a pause. Higher values split sentences more finely."),
                             onCommit: autoSplit)
-                ParamSlider(title: "최소 쉼", value: $model.params.minSilence, range: 0.15...1.0, step: 0.05,
-                            format: { String(format: "%.2f초", $0) },
-                            help: "이보다 긴 쉼에서 문장을 나눕니다.", onCommit: autoSplit)
-                ParamSlider(title: "최소 문장", value: $model.params.minSentence, range: 0.5...4, step: 0.25,
-                            format: { String(format: "%.2f초", $0) },
-                            help: "이보다 짧은 문장은 이웃 문장과 합칩니다.", onCommit: autoSplit)
-                ParamSlider(title: "최대 문장", value: $model.params.maxSentence, range: 5...30, step: 1,
-                            format: { String(format: "%.0f초", $0) },
-                            help: "이보다 긴 문장은 그 안의 가장 긴 쉼에서 한 번 더 나눕니다.", onCommit: autoSplit)
+                ParamSlider(title: tr("최소 쉼", "Min pause"), value: $model.params.minSilence, range: 0.15...1.0, step: 0.05,
+                            format: { String(format: tr("%.2f초", "%.2f s"), $0) },
+                            help: tr("이보다 긴 쉼에서 문장을 나눕니다.", "Sentences are split at pauses longer than this."), onCommit: autoSplit)
+                ParamSlider(title: tr("최소 문장", "Min sentence"), value: $model.params.minSentence, range: 0.5...4, step: 0.25,
+                            format: { String(format: tr("%.2f초", "%.2f s"), $0) },
+                            help: tr("이보다 짧은 문장은 이웃 문장과 합칩니다.", "Sentences shorter than this are merged with a neighbour."), onCommit: autoSplit)
+                ParamSlider(title: tr("최대 문장", "Max sentence"), value: $model.params.maxSentence, range: 5...30, step: 1,
+                            format: { String(format: tr("%.0f초", "%.0f s"), $0) },
+                            help: tr("이보다 긴 문장은 그 안의 가장 긴 쉼에서 한 번 더 나눕니다.", "Sentences longer than this are split again at their longest pause."), onCommit: autoSplit)
                 if model.subtitles != nil {
                     Toggle(isOn: Binding(get: { model.params.useSubtitles },
                                          set: { model.params.useSubtitles = $0; autoSplit() })) {
-                        Text(model.isYouTube ? "자막 문장 경계도 구분선으로" : "자막(.srt) 경계도 구분선으로").font(.caption)
+                        Text(model.isYouTube ? tr("자막 문장 경계도 구분선으로", "Also cut at subtitle sentences") : tr("자막(.srt) 경계도 구분선으로", "Also cut at subtitle (.srt) boundaries")).font(.caption)
                     }
                     .toggleStyle(.checkbox)
-                    .help("자막과 자막 사이에도 구분선을 넣습니다. 위치는 근처의 쉼에 맞춥니다.")
+                    .help(tr("자막과 자막 사이에도 구분선을 넣습니다. 위치는 근처의 쉼에 맞춥니다.", "Adds boundaries between subtitles too, moved to the nearest pause."))
                 }
             }
             .disabled(model.envelope == nil)
@@ -224,7 +224,7 @@ struct ContentView: View {
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("도움말").font(.callout.weight(.medium))
+                    Text(tr("도움말", "Help")).font(.callout.weight(.medium))
                     ForEach(Self.helpSections, id: \.title) { section in
                         Divider().padding(.top, 6)
                         Text(section.title)
@@ -256,8 +256,8 @@ struct ContentView: View {
     /// Where the YouTube subtitles came from, and Whisper transcription.
     private var youTubeSubtitlePanel: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("자막").font(.callout.weight(.medium))
-            Text(model.subtitleSourceLabel ?? "자막 없음")
+            Text(tr("자막", "Subtitles")).font(.callout.weight(.medium))
+            Text(model.subtitleSourceLabel ?? tr("자막 없음", "No subtitles"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if model.isTranscribing {
@@ -268,20 +268,20 @@ struct ContentView: View {
                         Text("\(Int(p * 100))%").font(.caption).monospacedDigit()
                     }
                     Spacer()
-                    Button("중지") { model.cancelWhisper() }.controlSize(.small)
+                    Button(tr("중지", "Stop")) { model.cancelWhisper() }.controlSize(.small)
                 }
-                Text("받아쓰는 동안에도 학습할 수 있습니다. 끝나면 자막과 구분선을 새로 만듭니다.")
+                Text(tr("받아쓰는 동안에도 학습할 수 있습니다. 끝나면 자막과 구분선을 새로 만듭니다.", "You can keep studying while it transcribes. When it finishes, the subtitles and boundaries are rebuilt."))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             } else if model.subtitleSource != WhisperService.sourceTag {
                 Button {
                     model.startWhisper()
                 } label: {
-                    Label("Whisper로 받아쓰기", systemImage: "waveform.badge.mic")
+                    Label(tr("Whisper로 받아쓰기", "Transcribe with Whisper"), systemImage: "waveform.badge.mic")
                 }
                 .controlSize(.small)
                 .disabled(model.envelope == nil)
-                .help("faster-whisper(\(WhisperService.model))로 음성을 받아써서 문장부호가 있는 자막을 만들고 문장을 다시 나눕니다. 백그라운드에서 실행됩니다.")
+                .help(tr("faster-whisper(\(WhisperService.model))로 음성을 받아써서 문장부호가 있는 자막을 만들고 문장을 다시 나눕니다. 백그라운드에서 실행됩니다.", "Transcribes the audio with faster-whisper (\(WhisperService.model)) into punctuated subtitles and splits the sentences again. Runs in the background."))
             }
         }
     }
@@ -289,44 +289,44 @@ struct ContentView: View {
     /// Re-split after a slider is released, unless boundaries were edited by hand (then ⌘K asks first).
     private func autoSplit() {
         if model.edited {
-            model.infoMessage = "손으로 고친 구분선이 있어 자동으로 다시 나누지 않았습니다. Split(⌘K)을 누르세요."
+            model.infoMessage = tr("손으로 고친 구분선이 있어 자동으로 다시 나누지 않았습니다. Split(⌘K)을 누르세요.", "Boundaries were edited by hand, so they were not split again automatically. Press Split (⌘K).")
         } else {
             model.resplit()
         }
     }
 
     private static let helpSections: [(title: String, items: [(String, String)])] = [
-        ("파일", [
-            ("⌘O", "열기 (끌어다 놓기도 가능)"),
-            ("⌘U", "YouTube 링크 열기 (내려받지 않고 재생)"),
-            ("파일 메뉴", "최근 항목 열기"),
-            ("⌘K", "문장 다시 나누기 (Split)"),
+        (tr("파일", "File"), [
+            ("⌘O", tr("열기 (끌어다 놓기도 가능)", "Open (or drag and drop)")),
+            ("⌘U", tr("YouTube 링크 열기 (내려받지 않고 재생)", "Open a YouTube link (plays without downloading)")),
+            (tr("파일 메뉴", "File menu"), tr("최근 항목 열기", "Open Recent")),
+            ("⌘K", tr("문장 다시 나누기 (Split)", "Split into sentences again")),
         ]),
-        ("재생", [
-            ("Space", "재생 / 정지"),
-            ("M", "연속 ↔ 반복 재생"),
-            ("1 / 2", "연속 / 반복 재생"),
-            ("S", "현재 문장 처음부터 재생"),
-            ("↑ / ↓, A / D", "이전 / 다음 문장 재생"),
-            ("번호 클릭", "그 문장 재생"),
-            ("V", "자막 보기 / 숨기기 (.srt·YouTube 자막)"),
-            ("X", "현재 문장 미재생 표시 / 해제 (반복 재생의 ↑↓·A/D가 건너뜀)"),
+        (tr("재생", "Playback"), [
+            ("Space", tr("재생 / 정지", "Play / pause")),
+            ("M", tr("연속 ↔ 반복 재생", "Continuous ↔ repeat")),
+            ("1 / 2", tr("연속 / 반복 재생", "Continuous / repeat")),
+            ("S", tr("현재 문장 처음부터 재생", "Replay the current sentence")),
+            ("↑ / ↓, A / D", tr("이전 / 다음 문장 재생", "Play the previous / next sentence")),
+            (tr("번호 클릭", "Click number"), tr("그 문장 재생", "Play that sentence")),
+            ("V", tr("자막 보기 / 숨기기 (.srt·YouTube 자막)", "Show / hide subtitles (.srt, YouTube)")),
+            ("X", tr("현재 문장 미재생 표시 / 해제 (반복 재생의 ↑↓·A/D가 건너뜀)", "Mark / unmark the sentence as skipped (↑↓, A/D pass it in repeat mode)")),
         ]),
-        ("커서", [
-            ("드래그", "커서 이동"),
-            ("← / →", "커서 미세 이동 (1프레임 · 0.01초)"),
-            ("⌘ + ← / →", "커서 1초 이동"),
-            ("⌘ + 휠, 핀치", "타임라인 확대 / 축소"),
-            ("⇧ + ← / →", "이전 / 다음 구분선으로 이동 후 정지 (선택)"),
+        (tr("커서", "Cursor"), [
+            (tr("드래그", "Drag"), tr("커서 이동", "Move the cursor")),
+            ("← / →", tr("커서 미세 이동 (1프레임 · 0.01초)", "Nudge the cursor (1 frame · 0.01 s)")),
+            ("⌘ + ← / →", tr("커서 1초 이동", "Move the cursor 1 s")),
+            (tr("⌘ + 휠, 핀치", "⌘ + wheel, pinch"), tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
+            ("⇧ + ← / →", tr("이전 / 다음 구분선으로 이동 후 정지 (선택)", "Go to the previous / next boundary, stop and select it")),
         ]),
-        ("구분선", [
-            ("클릭(선)", "구분선 선택"),
-            ("⌥ + 드래그", "구분선 이동"),
-            ("⌥ + ← / →", "선택한 구분선 미세 이동"),
-            ("C", "커서 위치에 구분선 추가"),
-            ("더블클릭", "그 위치에 구분선 추가"),
-            ("Delete", "선택한 구분선 삭제"),
-            ("우클릭(선)", "구분선 삭제 메뉴"),
+        (tr("구분선", "Boundaries"), [
+            (tr("클릭(선)", "Click (line)"), tr("구분선 선택", "Select a boundary")),
+            (tr("⌥ + 드래그", "⌥ + drag"), tr("구분선 이동", "Move a boundary")),
+            ("⌥ + ← / →", tr("선택한 구분선 미세 이동", "Nudge the selected boundary")),
+            ("C", tr("커서 위치에 구분선 추가", "Add a boundary at the cursor")),
+            (tr("더블클릭", "Double-click"), tr("그 위치에 구분선 추가", "Add a boundary there")),
+            ("Delete", tr("선택한 구분선 삭제", "Delete the selected boundary")),
+            (tr("우클릭(선)", "Right-click (line)"), tr("구분선 삭제 메뉴", "Menu to delete a boundary")),
         ]),
     ]
 
@@ -341,7 +341,7 @@ struct ContentView: View {
                     ProgressView(value: p).frame(width: 160)
                     Text("\(Int(p * 100))%").monospacedDigit()
                 }
-                Button("취소") { model.cancel() }.controlSize(.small)
+                Button(tr("취소", "Cancel")) { model.cancel() }.controlSize(.small)
             } else if let message = model.infoMessage {
                 Text(message).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
             }
@@ -357,32 +357,32 @@ struct ContentView: View {
                         .monospacedDigit()
                 }
                 .foregroundStyle(.secondary)
-                .help("Whisper가 백그라운드에서 받아쓰는 중입니다")
+                .help(tr("Whisper가 백그라운드에서 받아쓰는 중입니다", "Whisper is transcribing in the background"))
             }
             if model.info != nil {
                 HStack(spacing: 4) {
-                    Text("타임라인 확대").foregroundStyle(.secondary)
+                    Text(tr("타임라인 확대", "Timeline zoom")).foregroundStyle(.secondary)
                     Button { model.zoom(steps: -1) } label: {
                         Image(systemName: "minus.magnifyingglass")
                     }
                     .buttonStyle(.borderless)
                     .disabled(model.zoom <= ProjectModel.zoomRange.lowerBound)
-                    .help("타임라인 축소")
+                    .help(tr("타임라인 축소", "Zoom out"))
                     Slider(value: Binding(get: { model.zoom }, set: { model.setZoom($0) }),
                            in: ProjectModel.zoomRange, step: 1)
                         .frame(width: 70)
                     Text("\(Int(model.zoom))×").monospacedDigit().frame(width: 22, alignment: .leading)
-                        .help("타임라인을 더 많은 줄로 펼쳐 구분선·커서를 더 세밀하게 다룹니다. 타임라인 위에서 ⌘ + 마우스 휠로도 조절합니다.")
+                        .help(tr("타임라인을 더 많은 줄로 펼쳐 구분선·커서를 더 세밀하게 다룹니다. 타임라인 위에서 ⌘ + 마우스 휠로도 조절합니다.", "Spreads the timeline over more rows for finer control of boundaries and the cursor. ⌘ + mouse wheel over the timeline does the same."))
                     Button { model.zoom(steps: 1) } label: {
                         Image(systemName: "plus.magnifyingglass")
                     }
                     .buttonStyle(.borderless)
                     .disabled(model.zoom >= ProjectModel.zoomRange.upperBound)
-                    .help("타임라인 확대")
+                    .help(tr("타임라인 확대", "Zoom in"))
                 }
                 .foregroundStyle(.secondary)
-                Text(model.skippedCount == 0 ? "문장 \(model.sentenceCount)개"
-                     : "문장 \(model.sentenceCount)개 · 미재생 \(model.skippedCount)개").monospacedDigit()
+                Text(model.skippedCount == 0 ? tr("문장 \(model.sentenceCount)개", "\(model.sentenceCount) sentences")
+                     : tr("문장 \(model.sentenceCount)개 · 미재생 \(model.skippedCount)개", "\(model.sentenceCount) sentences · \(model.skippedCount) skipped")).monospacedDigit()
             }
         }
         .font(.callout)
@@ -529,9 +529,9 @@ private struct PlaybackBadge: View {
             Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
             Text("\(formatTime(playback.currentTime)) / \(formatTime(model.duration))")
                 .monospacedDigit()
-            Text("문장 \(playback.currentSegment + 1) / \(model.sentenceCount)")
+            Text(tr("문장 \(playback.currentSegment + 1) / \(model.sentenceCount)", "Sentence \(playback.currentSegment + 1) / \(model.sentenceCount)"))
                 .monospacedDigit()
-            Text(model.repeatMode ? "반복" : "연속")
+            Text(model.repeatMode ? tr("반복", "Repeat") : tr("연속", "Continuous"))
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 6).padding(.vertical, 1)
                 .background(model.repeatMode ? Color.orange : Color.gray, in: Capsule())
@@ -556,7 +556,7 @@ private struct RemoteIndicator: View {
                     .foregroundStyle(recent ? Color.green : Color.secondary)
             }
             .buttonStyle(.borderless)
-            .help("아이폰 리모컨 켜짐 — 눌러서 연결 주소 보기")
+            .help(tr("아이폰 리모컨 켜짐 — 눌러서 연결 주소 보기", "iPhone remote is on — click to show its address"))
         }
     }
 }
@@ -571,7 +571,7 @@ private struct SubtitleBadge: View {
         Button {
             model.showSubtitles.toggle()
         } label: {
-            Label(!has ? "자막 없음" : on ? "자막 켬" : "자막 끔",
+            Label(!has ? tr("자막 없음", "No subtitles") : on ? tr("자막 켬", "Subtitles on") : tr("자막 끔", "Subtitles off"),
                   systemImage: on ? "captions.bubble.fill" : "captions.bubble")
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 6).padding(.vertical, 1)
@@ -580,7 +580,7 @@ private struct SubtitleBadge: View {
         }
         .buttonStyle(.plain)
         .disabled(!has)
-        .help(has ? "자막 보이기 / 숨기기 (V)" : "이 미디어에는 자막이 없습니다")
+        .help(has ? tr("자막 보이기 / 숨기기 (V)", "Show / hide subtitles (V)") : tr("이 미디어에는 자막이 없습니다", "This media has no subtitles"))
     }
 }
 
@@ -600,13 +600,13 @@ private struct SentencePanel: View {
                     .font(.title2.monospacedDigit())
                     .foregroundStyle(.secondary)
                 if model.skipped.indices.contains(i), model.skipped[i] {
-                    Label("미재생", systemImage: "xmark")
+                    Label(tr("미재생", "Skipped"), systemImage: "xmark")
                         .font(.callout.weight(.semibold))
                         .padding(.horizontal, 8).padding(.vertical, 2)
                         .background(Color.gray, in: Capsule())
                 }
                 Spacer()
-                Text(String(format: "%@ – %@  (%.1f초)", formatTime(start), formatTime(end), end - start))
+                Text(String(format: tr("%@ – %@  (%.1f초)", "%@ – %@  (%.1f s)"), formatTime(start), formatTime(end), end - start))
                     .font(.title3.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -749,7 +749,7 @@ private struct RecentList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("최근 항목").font(.callout.weight(.semibold)).foregroundStyle(.primary)
+            Text(tr("최근 항목", "Recent")).font(.callout.weight(.semibold)).foregroundStyle(.primary)
             ForEach(items) { item in
                 Button {
                     open(item)
@@ -787,8 +787,8 @@ struct YouTubeOpenSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("YouTube 열기").font(.headline)
-            Text("영상 링크나 ID를 붙여넣으세요. 내려받지 않고 바로 재생하며, 자막이 있으면 문장 단위로 정리합니다.")
+            Text(tr("YouTube 열기", "Open YouTube")).font(.headline)
+            Text(tr("영상 링크나 ID를 붙여넣으세요. 내려받지 않고 바로 재생하며, 자막이 있으면 문장 단위로 정리합니다.", "Paste a video link or ID. It plays without downloading, and its subtitles, if any, are regrouped into sentences."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -797,12 +797,12 @@ struct YouTubeOpenSheet: View {
                 .focused($focused)
                 .onSubmit { if let videoID { onOpen(videoID) } }
             if !text.isEmpty && videoID == nil {
-                Text("YouTube 링크로 보이지 않습니다.").font(.caption).foregroundStyle(.red)
+                Text(tr("YouTube 링크로 보이지 않습니다.", "That doesn't look like a YouTube link.")).font(.caption).foregroundStyle(.red)
             }
             HStack {
                 Spacer()
-                Button("취소", role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
-                Button("열기") { if let videoID { onOpen(videoID) } }
+                Button(tr("취소", "Cancel"), role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
+                Button(tr("열기", "Open")) { if let videoID { onOpen(videoID) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(videoID == nil)
             }

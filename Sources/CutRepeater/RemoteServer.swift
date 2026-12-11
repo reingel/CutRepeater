@@ -103,7 +103,7 @@ final class RemoteServer {
             listener.start(queue: queue)
             self.listener = listener
         } catch {
-            lastError = "리모컨 서버를 시작하지 못했습니다: \(error.localizedDescription)"
+            lastError = tr("리모컨 서버를 시작하지 못했습니다: \(error.localizedDescription)", "Couldn't start the remote server: \(error.localizedDescription)")
         }
     }
 
@@ -135,10 +135,10 @@ final class RemoteServer {
             isRunning = true
             lastError = nil
         case .failed(let error):
-            lastError = "포트 \(Self.port)를 열 수 없습니다: \(error.localizedDescription) (다시 시도 중)"
+            lastError = tr("포트 \(Self.port)를 열 수 없습니다: \(error.localizedDescription) (다시 시도 중)", "Can't open port \(Self.port): \(error.localizedDescription) (retrying)")
             scheduleRestart()
         case .waiting(let error):
-            lastError = "네트워크를 기다리는 중: \(error.localizedDescription)"
+            lastError = tr("네트워크를 기다리는 중: \(error.localizedDescription)", "Waiting for the network: \(error.localizedDescription)")
         case .cancelled:
             isRunning = false
         default:

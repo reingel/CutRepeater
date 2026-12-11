@@ -63,11 +63,11 @@ enum YouTubeService {
             result = try await FFmpeg.run("yt-dlp", ["-J", "--no-playlist", "--no-warnings",
                                                      MediaSource.watchURL(id).absoluteString])
         } catch FFmpegError.failed(_, _, let message) {
-            throw YouTubeError.unavailable("YouTube 영상 정보를 가져오지 못했습니다.\n\(message)\n\n"
-                                           + "yt-dlp가 오래되었다면 터미널에서 'yt-dlp -U'(또는 'brew upgrade yt-dlp')로 업데이트하세요.")
+            throw YouTubeError.unavailable(tr("YouTube 영상 정보를 가져오지 못했습니다.\n\(message)\n\n", "Couldn't get the YouTube video info.\n\(message)\n\n")
+                                           + tr("yt-dlp가 오래되었다면 터미널에서 'yt-dlp -U'(또는 'brew upgrade yt-dlp')로 업데이트하세요.", "If yt-dlp is out of date, update it in Terminal with 'yt-dlp -U' (or 'brew upgrade yt-dlp')."))
         }
         guard let json = try JSONSerialization.jsonObject(with: result.stdout) as? [String: Any] else {
-            throw YouTubeError.unavailable("yt-dlp 출력을 해석할 수 없습니다.")
+            throw YouTubeError.unavailable(tr("yt-dlp 출력을 해석할 수 없습니다.", "Couldn't read the yt-dlp output."))
         }
         return try parse(json, id: id)
     }
@@ -77,11 +77,11 @@ enum YouTubeService {
         func url(_ any: Any?) -> URL? { (any as? String).flatMap(URL.init(string:)) }
 
         if json["is_live"] as? Bool == true {
-            throw YouTubeError.unavailable("라이브 방송은 열 수 없습니다.")
+            throw YouTubeError.unavailable(tr("라이브 방송은 열 수 없습니다.", "Live streams can't be opened."))
         }
         let formats = json["formats"] as? [[String: Any]] ?? []
         let duration = num(json["duration"]) ?? 0
-        guard duration > 0 else { throw YouTubeError.unavailable("재생 길이를 알 수 없습니다.") }
+        guard duration > 0 else { throw YouTubeError.unavailable(tr("재생 길이를 알 수 없습니다.", "Unknown duration.")) }
 
         var headers = json["http_headers"] as? [String: String] ?? [:]
         if headers.isEmpty, let h = formats.last?["http_headers"] as? [String: String] { headers = h }
@@ -125,7 +125,7 @@ enum YouTubeService {
 
         let shown = video ?? muxed
         guard hls != nil || (video != nil && audio != nil) || muxed != nil else {
-            throw YouTubeError.unavailable("재생할 수 있는 스트림(H.264/AAC)을 찾지 못했습니다.")
+            throw YouTubeError.unavailable(tr("재생할 수 있는 스트림(H.264/AAC)을 찾지 못했습니다.", "No playable stream (H.264/AAC) found."))
         }
         return YouTubeVideo(
             id: id,
@@ -168,7 +168,7 @@ enum YouTubeService {
                 let audioAsset = AVURLAsset(url: a, options: options)
                 guard let vt = try await videoAsset.loadTracks(withMediaType: .video).first,
                       let at = try await audioAsset.loadTracks(withMediaType: .audio).first else {
-                    throw YouTubeError.unavailable("스트림 트랙을 읽지 못했습니다.")
+                    throw YouTubeError.unavailable(tr("스트림 트랙을 읽지 못했습니다.", "Couldn't read the stream tracks."))
                 }
                 let duration = min(try await videoAsset.load(.duration), try await audioAsset.load(.duration))
                 let range = CMTimeRange(start: .zero, duration: duration)
@@ -188,7 +188,7 @@ enum YouTubeService {
         if let hls = video.hlsURL {
             return AVPlayerItem(asset: AVURLAsset(url: hls, options: options))
         }
-        throw YouTubeError.unavailable("재생할 스트림이 없습니다.")
+        throw YouTubeError.unavailable(tr("재생할 스트림이 없습니다.", "No stream to play."))
     }
 
     // MARK: Storyboard thumbnails

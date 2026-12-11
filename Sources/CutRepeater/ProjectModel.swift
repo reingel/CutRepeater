@@ -116,7 +116,7 @@ final class ProjectModel {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = MediaService.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
-        panel.message = "영상(.mp4) 또는 음성(.mp3) 파일을 선택하세요"
+        panel.message = tr("영상(.mp4) 또는 음성(.mp3) 파일을 선택하세요", "Choose a video (.mp4) or audio (.mp3) file")
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
 
@@ -129,7 +129,7 @@ final class ProjectModel {
         guard let source = item.mediaSource else { return }
         if source.isMissing {
             RecentStore.shared.remove(source)
-            errorMessage = "파일을 찾을 수 없습니다: \(source.persistString)\n최근 항목에서 지웠습니다."
+            errorMessage = tr("파일을 찾을 수 없습니다: \(source.persistString)\n최근 항목에서 지웠습니다.", "File not found: \(source.persistString)\nIt was removed from Open Recent.")
             return
         }
         open(source)
@@ -179,10 +179,10 @@ final class ProjectModel {
 
     private func openFile(_ url: URL) {
         let source = MediaSource.file(url)
-        runMain("여는 중") { [self] in
+        runMain(tr("여는 중", "Opening")) { [self] in
             let info = try await MediaService.probe(url)
             guard info.duration > 0 else {
-                throw FFmpegError.failed(tool: "ffprobe", status: 0, message: "재생 길이를 알 수 없습니다.")
+                throw FFmpegError.failed(tool: "ffprobe", status: 0, message: tr("재생 길이를 알 수 없습니다.", "Unknown duration."))
             }
             self.info = info
             playback.duration = info.duration
@@ -194,7 +194,7 @@ final class ProjectModel {
             let saved = restore(SidecarStore.load(for: source), duration: info.duration)
             restoring = false
 
-            busy = "파형 분석 중"
+            busy = tr("파형 분석 중", "Analyzing the waveform")
             let env = try await MediaService.audioEnvelope(url, duration: info.duration) { p in
                 Task { @MainActor [weak self] in self?.progress = p }
             }
@@ -208,7 +208,7 @@ final class ProjectModel {
 
     private func openYouTube(_ id: String) {
         let source = MediaSource.youtube(id: id)
-        runMain("YouTube 영상 정보 가져오는 중") { [self] in
+        runMain(tr("YouTube 영상 정보 가져오는 중", "Getting the YouTube video info")) { [self] in
             let video = try await YouTubeService.resolve(id)
             youtube = video
             info = video.info
@@ -220,11 +220,11 @@ final class ProjectModel {
             let saved = restore(SidecarStore.load(for: source), duration: video.duration)
             restoring = false
 
-            busy = "자막 가져오는 중"
+            busy = tr("자막 가져오는 중", "Getting subtitles")
             let needsWhisper = await loadYouTubeSubtitles(video, preferred: saved?.subtitleSource)
             guard self.source == source else { return }
 
-            busy = "파형 분석 중 (스트림)"
+            busy = tr("파형 분석 중 (스트림)", "Analyzing the waveform (stream)")
             progress = 0
             if let audio = video.analysisAudioURL {
                 let env = try await MediaService.audioEnvelope(
@@ -238,7 +238,7 @@ final class ProjectModel {
             }
             if needsWhisper { startWhisper() }
 
-            busy = "타임라인 생성 중"
+            busy = tr("타임라인 생성 중", "Building the timeline")
             progress = nil
             try await YouTubeService.storyboardFrames(video) { [weak self] tiles in
                 guard let self, self.source == source else { return }
@@ -266,8 +266,8 @@ final class ProjectModel {
         if saved == nil {
             split()
         } else {
-            let resumed = playback.currentTime > 0 ? " \(formatTime(playback.currentTime))부터 이어서 봅니다." : ""
-            infoMessage = "저장된 문장 구분선 \(cuts.count)개를 불러왔습니다." + resumed + subtitleNote
+            let resumed = playback.currentTime > 0 ? tr(" \(formatTime(playback.currentTime))부터 이어서 봅니다.", " Continuing from \(formatTime(playback.currentTime)).") : ""
+            infoMessage = tr("저장된 문장 구분선 \(cuts.count)개를 불러왔습니다.", "Loaded \(cuts.count) saved boundaries.") + resumed + subtitleNote
         }
     }
 
@@ -281,7 +281,7 @@ final class ProjectModel {
         frames = (0..<count).map {
             TimedFrame(time: MediaService.timelineFrameTime($0, count: count, duration: info.duration))
         }
-        busy = "타임라인 생성 중"
+        busy = tr("타임라인 생성 중", "Building the timeline")
         progress = 0
         var done = 0
         let source = MediaSource.file(url)
@@ -307,9 +307,9 @@ final class ProjectModel {
         let parts = tag.split(separator: ":", maxSplits: 1).map(String.init)
         let value = parts.count > 1 ? parts[1] : ""
         switch parts.first {
-        case "youtube": return "YouTube 자막 (\(value)) → 문장 단위"
-        case "auto": return "YouTube 자동 자막 (\(value)) → 문장 단위"
-        case "whisper": return "Whisper \(value) 받아쓰기 → 문장 단위"
+        case "youtube": return tr("YouTube 자막 (\(value)) → 문장 단위", "YouTube subtitles (\(value)) → sentences")
+        case "auto": return tr("YouTube 자동 자막 (\(value)) → 문장 단위", "YouTube auto subtitles (\(value)) → sentences")
+        case "whisper": return tr("Whisper \(value) 받아쓰기 → 문장 단위", "Whisper \(value) transcript → sentences")
         default: return tag
         }
     }
@@ -330,7 +330,7 @@ final class ProjectModel {
             } catch is CancellationError {
                 return false
             } catch {
-                infoMessage = "자막을 받지 못했습니다: \(error.localizedDescription)"
+                infoMessage = tr("자막을 받지 못했습니다: \(error.localizedDescription)", "Couldn't get the subtitles: \(error.localizedDescription)")
             }
         }
         let localIsWeak = words.isEmpty || (choice?.isAuto == true && SentenceSegmenter.needsWhisper(words))
@@ -365,7 +365,7 @@ final class ProjectModel {
             applyWhisper(cached)
             return
         }
-        whisperPhase = "받아쓰기 준비"
+        whisperPhase = tr("받아쓰기 준비", "Preparing to transcribe")
         whisperProgress = nil
         let language = captionLanguage
         let report: @Sendable (String, Double?) -> Void = { [weak self] phase, p in
@@ -387,7 +387,7 @@ final class ProjectModel {
                 guard let self, !Task.isCancelled, self.source == source else { return }
                 self.finishWhisper()
                 if !(error is CancellationError) {
-                    self.infoMessage = "Whisper 받아쓰기 실패: \(error.localizedDescription)"
+                    self.infoMessage = tr("Whisper 받아쓰기 실패: \(error.localizedDescription)", "Whisper transcription failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -397,10 +397,10 @@ final class ProjectModel {
         setSubtitles(words, tag: WhisperService.sourceTag)
         if envelope == nil { return }
         if edited {
-            infoMessage = "Whisper 받아쓰기를 마쳤습니다. 손으로 고친 구분선이 있어 Split(⌘K)으로 다시 나누세요."
+            infoMessage = tr("Whisper 받아쓰기를 마쳤습니다. 손으로 고친 구분선이 있어 Split(⌘K)으로 다시 나누세요.", "Whisper transcription finished. Boundaries were edited by hand, so press Split (⌘K) to split again.")
         } else {
             split()
-            infoMessage = "Whisper 받아쓰기로 문장 \(sentenceCount)개로 다시 나눴습니다." + subtitleNote
+            infoMessage = tr("Whisper 받아쓰기로 문장 \(sentenceCount)개로 다시 나눴습니다.", "Split again into \(sentenceCount) sentences from the Whisper transcript.") + subtitleNote
         }
         scheduleSave()
     }
@@ -424,17 +424,17 @@ final class ProjectModel {
     /// resolve again and continue at the same place, the second time with the progressive streams.
     private func recoverStream(_ message: String) {
         guard case .youtube(let id)? = source, let current = youtube else {
-            errorMessage = "재생 오류: \(message)"
+            errorMessage = tr("재생 오류: \(message)", "Playback error: \(message)")
             return
         }
         guard streamRecoveries < 3 else {
-            errorMessage = "YouTube 스트림 재생에 계속 실패합니다: \(message)"
+            errorMessage = tr("YouTube 스트림 재생에 계속 실패합니다: \(message)", "The YouTube stream keeps failing: \(message)")
             return
         }
         streamRecoveries += 1
         let progressive = streamRecoveries >= 2 || current.hlsURL == nil
         let source = MediaSource.youtube(id: id)
-        infoMessage = "스트림을 다시 연결하는 중…"
+        infoMessage = tr("스트림을 다시 연결하는 중…", "Reconnecting the stream…")
         Task { [weak self] in
             do {
                 let video = try await YouTubeService.resolve(id)
@@ -443,9 +443,9 @@ final class ProjectModel {
                 guard self.source == source else { return }
                 self.youtube = video
                 self.playback.load(item: item)
-                self.infoMessage = "스트림을 다시 연결했습니다."
+                self.infoMessage = tr("스트림을 다시 연결했습니다.", "Stream reconnected.")
             } catch {
-                self?.errorMessage = "스트림을 다시 연결하지 못했습니다: \(error.localizedDescription)"
+                self?.errorMessage = tr("스트림을 다시 연결하지 못했습니다: \(error.localizedDescription)", "Couldn't reconnect the stream: \(error.localizedDescription)")
             }
         }
     }
@@ -457,10 +457,10 @@ final class ProjectModel {
         guard envelope != nil else { return }
         if edited {
             let alert = NSAlert()
-            alert.messageText = "손으로 고친 구분선이 있습니다"
-            alert.informativeText = "다시 분리하면 지금 구분선을 모두 새로 만듭니다. 계속할까요?"
-            alert.addButton(withTitle: "다시 분리")
-            alert.addButton(withTitle: "취소")
+            alert.messageText = tr("손으로 고친 구분선이 있습니다", "Boundaries were edited by hand")
+            alert.informativeText = tr("다시 분리하면 지금 구분선을 모두 새로 만듭니다. 계속할까요?", "Splitting again replaces all current boundaries. Continue?")
+            alert.addButton(withTitle: tr("다시 분리", "Split Again"))
+            alert.addButton(withTitle: tr("취소", "Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         split()
@@ -486,13 +486,13 @@ final class ProjectModel {
         selectedCut = nil
         edited = false
         scheduleSave()
-        infoMessage = "문장 \(sentenceCount)개로 나눴습니다. 구분선은 드래그·키보드로 고칠 수 있습니다." + subtitleNote
+        infoMessage = tr("문장 \(sentenceCount)개로 나눴습니다. 구분선은 드래그·키보드로 고칠 수 있습니다.", "Split into \(sentenceCount) sentences. Fix boundaries by dragging or with the keyboard.") + subtitleNote
     }
 
     private var subtitleNote: String {
         subtitles.map {
-            isYouTube ? " 자막을 문장 \($0.cues.count)개로 정리했습니다 (V: 보기/숨기기)."
-                      : " 자막 \($0.cues.count)개를 불러왔습니다 (V: 보기/숨기기)."
+            isYouTube ? tr(" 자막을 문장 \($0.cues.count)개로 정리했습니다 (V: 보기/숨기기).", " Subtitles regrouped into \($0.cues.count) sentences (V: show/hide).")
+                      : tr(" 자막 \($0.cues.count)개를 불러왔습니다 (V: 보기/숨기기).", " Loaded \($0.cues.count) subtitles (V: show/hide).")
         } ?? ""
     }
 
@@ -612,8 +612,8 @@ final class ProjectModel {
             let dir = offset > 0 ? 1 : -1
             while (0...cuts.count).contains(target), skipped[target] { target += dir }
             guard (0...cuts.count).contains(target) else {
-                infoMessage = dir > 0 ? "뒤에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다)."
-                                      : "앞에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다)."
+                infoMessage = dir > 0 ? tr("뒤에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다).", "No sentence to play after this one (sentences marked X are passed over).")
+                                      : tr("앞에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다).", "No sentence to play before this one (sentences marked X are passed over).")
                 return
             }
         }
@@ -687,7 +687,7 @@ final class ProjectModel {
         do {
             try SidecarStore.save(sidecar, for: source)
         } catch {
-            infoMessage = "구분선을 저장하지 못했습니다: \(error.localizedDescription)"
+            infoMessage = tr("구분선을 저장하지 못했습니다: \(error.localizedDescription)", "Couldn't save the boundaries: \(error.localizedDescription)")
         }
     }
 

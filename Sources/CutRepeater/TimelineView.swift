@@ -78,7 +78,7 @@ struct TimelineView: View {
             ContextMenuCatcher { p in
                 guard let c = cutNear(p, layout) else { return nil }
                 model.selectedCut = c
-                return [("구분선 삭제", { model.removeCut(c) })]
+                return [(tr("구분선 삭제", "Delete Boundary"), { model.removeCut(c) })]
             }
         }
         .contentShape(Rectangle())
