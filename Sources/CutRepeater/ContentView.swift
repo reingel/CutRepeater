@@ -527,11 +527,35 @@ private struct PlaybackBadge: View {
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 6).padding(.vertical, 1)
                 .background(model.repeatMode ? Color.orange : Color.gray, in: Capsule())
+            SubtitleBadge(model: model)
         }
         .font(.callout)
         .foregroundStyle(.white)
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// Subtitle mode (V): on, off, or none loaded. Click to toggle.
+private struct SubtitleBadge: View {
+    let model: ProjectModel
+
+    var body: some View {
+        let has = model.subtitles != nil
+        let on = has && model.showSubtitles
+        Button {
+            model.showSubtitles.toggle()
+        } label: {
+            Label(!has ? "자막 없음" : on ? "자막 켬" : "자막 끔",
+                  systemImage: on ? "captions.bubble.fill" : "captions.bubble")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(on ? Color.blue : Color.gray.opacity(has ? 1 : 0.5), in: Capsule())
+                .foregroundStyle(has ? .white : .white.opacity(0.6))
+        }
+        .buttonStyle(.plain)
+        .disabled(!has)
+        .help(has ? "자막 보이기 / 숨기기 (V)" : "이 미디어에는 자막이 없습니다")
     }
 }
 
