@@ -24,6 +24,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - 앱을 실행하면 마지막으로 학습한 파일이나 YouTube 영상을 자동으로 연다(UserDefaults `lastMediaPath`에 경로나 YouTube URL, `CUTREPEATER_OPEN`이 있으면 그것이 우선).
 - 아이폰 리모컨(파일 메뉴 "아이폰 리모컨…"): 앱이 포트 8765에 작은 HTTP 서버를 열고([RemoteServer.swift](Sources/CutRepeater/RemoteServer.swift)), 아이폰 Safari가 리모컨 페이지([RemotePage.swift](Sources/CutRepeater/RemotePage.swift))를 연다. 화면 위 1/3은 연속/반복 모드(M)와 자막 켜기/끄기(V) 버튼, 아래 2/3에서 탭=Space, 두 번 탭=V(탭은 두 번째 탭을 0.25초 기다린다), 왼쪽으로 쓸기=A, 오른쪽으로 쓸기=D, 위로 쓸기=S. 페이지는 2초마다 `/state`로 버튼 상태를 맞춘다. 주소의 토큰(UserDefaults `remoteToken`)이 있어야 조작된다. 켜기 상태는 `remoteEnabled`.
 - 언어: 맥 앱은 시스템(또는 앱별) 언어가 한국어면 한국어, 아니면 영어로 나온다. 문자열은 `tr("한국어", "English")`로 나란히 쓴다([Localization.swift](Sources/CutRepeater/Localization.swift)). 아이폰 페이지는 아이폰 언어(`navigator.language`)를 따른다.
+- B로 문장을 북마크한다. 북마크한 문장은 타임라인에 녹색으로 칠하고 번호도 녹색이다. 구분선을 추가하면 두 문장이 북마크를 물려받고, 지워서 합치면 둘 중 하나라도 북마크였으면 남는다. 다시 나누면 X 표시와 같은 규칙으로 옮긴다. `.cutrepeater.json`의 `bookmarked`에 저장한다.
 - X로 미재생 문장을 표시한다(VideoCutter의 버림 표시와 같은 모양). 반복재생의 ↑↓·A/D 이동은 X 문장을 건너뛰고, 연속재생은 X 문장도 재생한다. 번호 클릭은 X 문장도 재생한다.
 
 ## 개발
@@ -43,6 +44,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
   - `CUTREPEATER_REMOTE=1`: 아이폰 리모컨 서버를 켠다. `CUTREPEATER_REMOTE_PORT`로 포트를 바꿀 수 있다(실행 중인 앱과 함께 시험할 때). 확인: `curl -X POST "localhost:8765/cmd/next?t=$(defaults read local.cutrepeater remoteToken)"`(play / prev / next / replay / mode / subs), 상태: `GET /state?t=…`
   - `CUTREPEATER_ZOOM=3`: 타임라인 확대 단계(1~4)
   - `CUTREPEATER_SCROLLTEST=1`: 타임라인을 첫 줄부터 끝 줄까지 한 줄씩 스크롤하고 걸린 시간(ms/줄)을 출력한 뒤 종료한다(성능 측정)
+- 파형 분석(`Envelope`)은 `~/Library/Caches/CutRepeater/Envelopes/`에 캐시한다([EnvelopeCache.swift](Sources/CutRepeater/EnvelopeCache.swift)). 키는 YouTube면 `yt-<영상 ID>`, 파일이면 경로·크기·수정 시각의 SHA-256이다. 1 GB를 넘으면 오래 안 쓴 것부터 지운다. 분석 방식(샘플레이트·hop·스케일)을 바꾸면 `EnvelopeCache.version`을 올린다. `CUTREPEATER_NO_ENVELOPE_CACHE=1`로 끄고, `--selftest <…> --cache-check`로 캐시와 새 분석이 같은지 확인한다. 파일 메뉴 "파형 캐시 지우기"로 비운다.
 - 문장 분리 기본값은 `SplitParams`([SentenceSplitter.swift](Sources/CutRepeater/SentenceSplitter.swift))에 있다.
 - 구분선은 미디어 옆 `<파일 이름>.cutrepeater.json`에 저장된다(YouTube는 위 영상 폴더, 위치는 `MediaSource.sidecarURL`, [SidecarStore.swift](Sources/CutRepeater/SidecarStore.swift)).
 - macOS 27 SDK의 `@State`는 Xcode 전용 매크로라서 CLT에서 빌드되지 않는다. 대신 `@ViewState`(typealias)를 쓴다.
