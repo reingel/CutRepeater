@@ -72,4 +72,21 @@ struct Subtitles: Sendable {
         let cue = cues[lo - 1]
         return t < cue.end ? cue : nil
     }
+
+    /// The cue to show at `t`: the one on screen, or else one starting (preferred) or ending within
+    /// `slack` seconds. Boundaries sit in the pause between cues, so a playhead parked on one (a
+    /// sentence start after a repeat stop or a sentence jump) would otherwise show nothing.
+    func displayCue(at t: Double, slack: Double = 1.0) -> SubtitleCue? {
+        if let cue = cue(at: t) { return cue }
+        var lo = 0, hi = cues.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cues[mid].start <= t { lo = mid + 1 } else { hi = mid }
+        }
+        let before = lo > 0 ? cues[lo - 1] : nil      // ended before t
+        let after = lo < cues.count ? cues[lo] : nil  // starts after t
+        if let after, after.start - t <= slack { return after }
+        if let before, t - before.end <= slack { return before }
+        return nil
+    }
 }

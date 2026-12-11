@@ -118,17 +118,21 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                 }
             } else if model.hasVideo {
-                if model.playback.isReady {
-                    PlayerView(player: model.playback.player)
-                        .overlay(alignment: .bottom) {
-                            if model.showSubtitles, let subtitles = model.subtitles {
-                                SubtitleText(subtitles: subtitles, playback: model.playback, size: 22)
-                                    .padding(.horizontal, 30)
-                                    .padding(.bottom, 48)  // above the playback badge
-                            }
-                        }
-                } else if let image = model.nearestFrame(to: model.playback.currentTime) {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                Group {
+                    if model.playback.isReady {
+                        PlayerView(player: model.playback.player)
+                    } else if let image = model.nearestFrame(to: model.playback.currentTime) {
+                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                    } else {
+                        Color.black
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if model.showSubtitles, let subtitles = model.subtitles {
+                        SubtitleText(subtitles: subtitles, playback: model.playback, size: 22)
+                            .padding(.horizontal, 30)
+                            .padding(.bottom, 48)  // above the playback badge
+                    }
                 }
             } else {
                 SentencePanel(model: model, playback: model.playback)
@@ -582,7 +586,7 @@ private struct SubtitleText: View {
     let size: CGFloat
 
     var body: some View {
-        if let cue = subtitles.cue(at: playback.currentTime) {
+        if let cue = subtitles.displayCue(at: playback.currentTime) {
             Text(cue.text)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(.white)
