@@ -306,6 +306,7 @@ struct ContentView: View {
             ("Space", tr("재생 / 정지", "Play / pause")),
             ("M", tr("연속 ↔ 반복 재생", "Continuous ↔ repeat")),
             ("1 / 2", tr("연속 / 반복 재생", "Continuous / repeat")),
+            ("0", tr("처음으로 가서 재생", "Go to the start and play")),
             ("S", tr("현재 문장 처음부터 재생", "Replay the current sentence")),
             ("↑ / ↓, A / D", tr("이전 / 다음 문장 재생", "Play the previous / next sentence")),
             (tr("번호 클릭", "Click number"), tr("그 문장 재생", "Play that sentence")),
@@ -468,6 +469,7 @@ struct ContentView: View {
         case 46: model.repeatMode.toggle()                      // M
         case 18: model.repeatMode = false                       // 1
         case 19: model.repeatMode = true                        // 2
+        case 29: model.goToSegment(0)                           // 0: back to the start, playing
         case 8: model.addCutAtPlayhead()                        // C
         case 9: model.showSubtitles.toggle()                    // V
         case 7: model.toggleSkipAtPlayhead()                    // X
