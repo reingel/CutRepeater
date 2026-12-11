@@ -1,6 +1,6 @@
 /// The iPhone remote page served by `RemoteServer`. The top third holds two toggles — continuous /
 /// repeat mode (M) and subtitles on / off (V); the bottom two thirds take gestures — tap = Space
-/// (play / pause), swipe left = A (previous), swipe right = D (next).
+/// (play / pause), swipe left = A (previous), swipe right = D (next), swipe up = S (replay the sentence).
 /// Text follows the phone's language (Korean or English).
 enum RemotePage {
     static let html = #"""
@@ -56,11 +56,11 @@ enum RemotePage {
 <script>
 const ko = (navigator.language || '').toLowerCase().startsWith('ko');
 const L = ko ? {
-  hint: '탭 재생/정지 · ← 이전 문장 · 다음 문장 →', cont: '연속 재생', rep: '반복 재생', modeKey: 'M',
+  hint: '탭 재생/정지 · ← 이전 · 다음 → · ↑ 다시', cont: '연속 재생', rep: '반복 재생', modeKey: 'M',
   subsOn: '자막 켬', subsOff: '자막 끔', subsNone: '자막 없음', subsKey: 'V',
   token: '주소를 다시 여세요', nomedia: '미디어 없음', offline: '연결 안 됨'
 } : {
-  hint: 'Tap play/pause · ← previous · next →', cont: 'Continuous', rep: 'Repeat', modeKey: 'M',
+  hint: 'Tap play/pause · ← previous · next → · ↑ replay', cont: 'Continuous', rep: 'Repeat', modeKey: 'M',
   subsOn: 'Subtitles on', subsOff: 'Subtitles off', subsNone: 'No subtitles', subsKey: 'V',
   token: 'Open the address again', nomedia: 'No media', offline: 'Not connected'
 };
@@ -121,6 +121,7 @@ async function send(cmd, quiet) {
     if (!s.ok) { show(s.error === 'token' ? L.token : L.nomedia, true); return; }
     if (cmd === 'play') show(s.playing ? '▶' : '❚❚');
     else if (cmd === 'prev') show('◀ ' + s.sentence);
+    else if (cmd === 'replay') show('↺ ' + s.sentence);
     else show(s.sentence + ' ▶');
   } catch (e) {
     show(L.offline, true);
@@ -139,6 +140,7 @@ function end(x, y) {
   start = null;
   if (Math.abs(dx) < 15 && Math.abs(dy) < 15 && dt < 500) send('play');
   else if (Math.abs(dx) >= 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) send(dx < 0 ? 'prev' : 'next');
+  else if (dy <= -50 && -dy > 1.5 * Math.abs(dx)) send('replay');
 }
 
 pad.addEventListener('touchstart', e => { e.preventDefault(); const t = e.changedTouches[0]; begin(t.clientX, t.clientY); }, { passive: false });

@@ -33,7 +33,7 @@ struct RemoteSheet: View {
                         Text(tr("1. 아이폰을 Mac과 같은 Wi-Fi에 연결합니다.", "1. Connect the iPhone to the same Wi-Fi as the Mac."))
                         Text(tr("2. 카메라로 QR을 찍어 Safari로 엽니다.", "2. Scan the QR code with the Camera and open it in Safari."))
                         Text(tr("3. 공유 → 홈 화면에 추가 하면 앱처럼 전체 화면으로 열립니다.", "3. Share → Add to Home Screen, then open it from the icon: full screen, without the address bar."))
-                        Text(tr("위 1/3: 연속/반복 모드, 자막 켜기/끄기. 아래 2/3: 탭 = 재생/정지(Space), ← 쓸기 = 이전 문장(A), → 쓸기 = 다음 문장(D)", "Top third: continuous / repeat mode, subtitles on / off. Bottom two-thirds: tap = play / pause (Space), swipe ← = previous sentence (A), swipe → = next sentence (D)"))
+                        Text(tr("위 1/3: 연속/반복 모드, 자막 켜기/끄기. 아래 2/3: 탭 = 재생/정지(Space), ← 쓸기 = 이전 문장(A), → 쓸기 = 다음 문장(D), ↑ 쓸기 = 문장 다시(S)", "Top third: continuous / repeat mode, subtitles on / off. Bottom two-thirds: tap = play / pause (Space), swipe ← = previous sentence (A), swipe → = next sentence (D), swipe ↑ = replay the sentence (S)"))
                             .foregroundStyle(.secondary)
                     }
                     .font(.callout)

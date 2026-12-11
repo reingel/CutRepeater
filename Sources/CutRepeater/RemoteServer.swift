@@ -5,7 +5,7 @@ import Observation
 import SystemConfiguration
 
 /// iPhone remote: a tiny HTTP server on the local network. Safari on the phone opens the remote page
-/// (`RemotePage`), whose gestures POST `/cmd/play|prev|next` (Space / A / D) and whose top buttons
+/// (`RemotePage`), whose gestures POST `/cmd/play|prev|next|replay` (Space / A / D / S) and whose top buttons
 /// POST `/cmd/mode|subs` (M / V). `GET /state` keeps those buttons in step with the Mac.
 /// A token in the URL keeps other devices on the network from driving the app.
 @Observable @MainActor
@@ -14,7 +14,7 @@ final class RemoteServer {
     /// 8765, fixed so a phone's home-screen bookmark keeps working (`CUTREPEATER_REMOTE_PORT` for testing).
     static let port: UInt16 = ProcessInfo.processInfo.environment["CUTREPEATER_REMOTE_PORT"].flatMap(UInt16.init) ?? 8765
 
-    enum Command: String { case play, prev, next, mode, subs }
+    enum Command: String { case play, prev, next, replay, mode, subs }
 
     private(set) var isRunning = false
     private(set) var lastError: String?
@@ -207,6 +207,7 @@ final class RemoteServer {
         case .play: model.playback.togglePlay()
         case .prev: model.goToSegment(offset: -1)
         case .next: model.goToSegment(offset: 1)
+        case .replay: model.replaySegment()
         case .mode: model.repeatMode.toggle()
         case .subs: if model.subtitles != nil { model.showSubtitles.toggle() }
         }
