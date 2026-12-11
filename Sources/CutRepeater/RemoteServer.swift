@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.pwr_mgt
 import Network
 import Observation
 import SystemConfiguration
@@ -30,6 +31,9 @@ final class RemoteServer {
     @ObservationIgnored private weak var model: ProjectModel?
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private let queue = DispatchQueue(label: "CutRepeater.remote")
+    /// Held while the server runs: no App Nap and no idle system sleep, so the phone can still reach us.
+    @ObservationIgnored private var activity: NSObjectProtocol?
+    @ObservationIgnored private var restartTask: Task<Void, Never>?
 
     let token: String = {
         if let t = UserDefaults.standard.string(forKey: "remoteToken"), !t.isEmpty { return t }
@@ -77,7 +81,13 @@ final class RemoteServer {
 
     func start() {
         guard listener == nil else { return }
+        restartTask?.cancel()
         lastError = nil
+        if activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled],
+                reason: "iPhone remote is listening")
+        }
         do {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
@@ -96,9 +106,25 @@ final class RemoteServer {
     }
 
     func stop() {
+        restartTask?.cancel()
         listener?.cancel()
         listener = nil
         isRunning = false
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+    }
+
+    /// The listener can fail when the network goes away (Wi-Fi change, sleep); try again while enabled.
+    private func scheduleRestart() {
+        listener?.cancel()
+        listener = nil
+        isRunning = false
+        restartTask?.cancel()
+        restartTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, !Task.isCancelled, self.listener == nil else { return }
+            self.start()
+        }
     }
 
     private func listenerState(_ state: NWListener.State) {
@@ -107,8 +133,10 @@ final class RemoteServer {
             isRunning = true
             lastError = nil
         case .failed(let error):
-            lastError = "포트 \(Self.port)를 열 수 없습니다: \(error.localizedDescription)"
-            stop()
+            lastError = "포트 \(Self.port)를 열 수 없습니다: \(error.localizedDescription) (다시 시도 중)"
+            scheduleRestart()
+        case .waiting(let error):
+            lastError = "네트워크를 기다리는 중: \(error.localizedDescription)"
         case .cancelled:
             isRunning = false
         default:
@@ -121,6 +149,8 @@ final class RemoteServer {
     private func accept(_ connection: NWConnection) {
         connection.start(queue: queue)
         receive(connection, buffer: Data())
+        // Safari may open a connection ahead of time and never use it; don't keep those forever.
+        queue.asyncAfter(deadline: .now() + 15) { connection.cancel() }
     }
 
     /// Reads until the end of the request headers (the remote never sends a body), then answers.
@@ -165,6 +195,7 @@ final class RemoteServer {
     /// Runs a command like the keyboard does (Space / A / D) and reports where playback is.
     private func perform(_ command: Command) async -> String {
         lastCommandAt = Date()
+        Self.declareUserActivity()
         guard let model, model.info != nil else { return #"{"ok":false,"error":"nomedia"}"# }
         switch command {
         case .play: model.playback.togglePlay()
@@ -173,6 +204,13 @@ final class RemoteServer {
         }
         try? await Task.sleep(for: .milliseconds(150))  // let the seek land so the sentence number is current
         return #"{"ok":true,"playing":\#(model.playback.isPlaying),"sentence":\#(model.currentSegment + 1),"count":\#(model.sentenceCount)}"#
+    }
+
+    /// A remote gesture counts as using the Mac, like a key press: it wakes the display and resets
+    /// the idle timers (the screen would otherwise dim and sleep while studying from the phone).
+    private static func declareUserActivity() {
+        var id: IOPMAssertionID = 0
+        IOPMAssertionDeclareUserActivity("CutRepeater iPhone remote" as CFString, kIOPMUserActiveLocal, &id)
     }
 
     private nonisolated static func reply(_ status: Int, _ type: String, _ body: String) -> Data {
