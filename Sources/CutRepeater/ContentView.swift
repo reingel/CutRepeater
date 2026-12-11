@@ -322,11 +322,11 @@ struct ContentView: View {
         ]),
         (tr("구분선", "Boundaries"), [
             (tr("클릭(선)", "Click (line)"), tr("구분선 선택", "Select a boundary")),
-            (tr("⌥ + 드래그", "⌥ + drag"), tr("구분선 이동", "Move a boundary")),
+            (tr("드래그(선)", "Drag (line)"), tr("구분선 이동 (선 위에서 ↔ 커서)", "Move a boundary (↔ pointer over it)")),
             ("⌥ + ← / →", tr("선택한 구분선 미세 이동", "Nudge the selected boundary")),
             ("C", tr("커서 위치에 구분선 추가", "Add a boundary at the cursor")),
             (tr("더블클릭", "Double-click"), tr("그 위치에 구분선 추가", "Add a boundary there")),
-            ("Delete", tr("선택한 구분선 삭제", "Delete the selected boundary")),
+            ("⌘ + Delete", tr("선택한 구분선 삭제", "Delete the selected boundary")),
             (tr("우클릭(선)", "Right-click (line)"), tr("구분선 삭제 메뉴", "Menu to delete a boundary")),
         ]),
     ]
@@ -460,6 +460,11 @@ struct ContentView: View {
             }
             return true
         }
+        if keyCode == 51 || keyCode == 117 {  // ⌘ + delete / forward delete: remove the selected boundary
+            guard mods == .command else { return false }
+            model.removeSelectedCut()
+            return true
+        }
         guard !mods.contains(.command), !mods.contains(.option), !shift else { return false }
         switch keyCode {
         case 49: model.playback.togglePlay()                    // space
@@ -473,7 +478,6 @@ struct ContentView: View {
         case 8: model.addCutAtPlayhead()                        // C
         case 9: model.showSubtitles.toggle()                    // V
         case 7: model.toggleSkipAtPlayhead()                    // X
-        case 51, 117: model.removeSelectedCut()                 // delete, forward delete
         default: return false
         }
         return true

@@ -16,7 +16,8 @@ struct TimelineView: View {
 
     private enum DragMode {
         case scrub
-        case cut(index: Int, origin: Double)
+        /// Grabbed a boundary; it moves once the pointer has travelled a few points (a click only selects).
+        case cut(index: Int, origin: Double, startTime: Double, moved: Bool)
         case label(startTime: Double)
     }
 
@@ -82,6 +83,18 @@ struct TimelineView: View {
             }
         }
         .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            // Over a boundary (outside the number strip) the pointer turns into ↔: dragging moves it.
+            if case .active(let p) = phase, drag == nil {
+                if !locate(p, layout).inLabels, cutNear(p, layout) != nil {
+                    NSCursor.resizeLeftRight.set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+            } else if drag == nil {
+                NSCursor.arrow.set()
+            }
+        }
         .gesture(dragGesture(layout))
         .simultaneousGesture(
             SpatialTapGesture(count: 2).onEnded { value in
@@ -151,25 +164,29 @@ struct TimelineView: View {
                 if drag == nil {
                     let start = locate(value.startLocation, layout)
                     let nearCut = cutNear(value.startLocation, layout)
-                    if NSEvent.modifierFlags.contains(.option), let c = nearCut {
+                    if let c = nearCut, !start.inLabels || NSEvent.modifierFlags.contains(.option) {
+                        // On a boundary: select it, and drag it if the pointer moves.
                         model.playback.pause()
-                        drag = .cut(index: c, origin: model.cuts[c])
+                        drag = .cut(index: c, origin: model.cuts[c], startTime: start.time, moved: false)
                         model.selectedCut = c
                     } else if start.inLabels {
                         drag = .label(startTime: start.time)
                     } else {
                         model.playback.pause()
                         drag = .scrub
-                        model.selectedCut = nearCut  // clicking a line selects it (for ⌥←/→, Delete)
+                        model.selectedCut = nil
                         model.playback.seek(to: hit.time)
                     }
                     return
                 }
                 switch drag {
-                case .cut(let i, let origin):
-                    // Move in whole steps (frames / 10 ms) relative to where the line started.
+                case .cut(let i, let origin, let startTime, let moved):
+                    guard moved || abs(value.translation.width) > 2 || abs(value.translation.height) > 2 else { return }
+                    if !moved { drag = .cut(index: i, origin: origin, startTime: startTime, moved: true) }
+                    // Move by the pointer's travel, in whole steps (frames / 10 ms), so the line
+                    // doesn't jump to the pointer when it was grabbed a few points off.
                     let step = model.stepDuration
-                    let steps = ((hit.time - origin) / step).rounded()
+                    let steps = ((hit.time - startTime) / step).rounded()
                     model.moveCut(i, to: origin + steps * step)
                     model.playback.seek(to: model.cuts[i])
                 case .label:
@@ -187,6 +204,8 @@ struct TimelineView: View {
             .onEnded { _ in
                 if case .label(let t) = drag {
                     model.goToSegment(model.segmentIndex(at: t))  // plays from its start
+                } else if case .cut(let i, _, _, false) = drag, model.cuts.indices.contains(i) {
+                    model.playback.seek(to: model.cuts[i])  // a click on a line: select it, playhead on it
                 }
                 drag = nil
             }
