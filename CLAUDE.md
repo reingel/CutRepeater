@@ -22,6 +22,8 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - .srt가 있으면 자막 경계를 참고해 구분선을 추가한다(근처 쉼에 맞춤, 자막 안의 쉼 구분선은 제거).
 - 마지막 재생 위치를 저장하고 열 때 복원한다.
 - 앱을 실행하면 마지막으로 학습한 파일이나 YouTube 영상을 자동으로 연다(UserDefaults `lastMediaPath`에 경로나 YouTube URL, `CUTREPEATER_OPEN`이 있으면 그것이 우선).
+- 아이폰 리모컨(파일 메뉴 "아이폰 리모컨…"): 앱이 포트 8765에 작은 HTTP 서버를 열고([RemoteServer.swift](Sources/CutRepeater/RemoteServer.swift)), 아이폰 Safari가 리모컨 페이지([RemotePage.swift](Sources/CutRepeater/RemotePage.swift))를 연다. 화면 위 1/3은 연속/반복 모드(M)와 자막 켜기/끄기(V) 버튼, 아래 2/3에서 탭=Space, 왼쪽으로 쓸기=A, 오른쪽으로 쓸기=D. 페이지는 2초마다 `/state`로 버튼 상태를 맞춘다. 주소의 토큰(UserDefaults `remoteToken`)이 있어야 조작된다. 켜기 상태는 `remoteEnabled`.
+- 언어: 맥 앱은 시스템(또는 앱별) 언어가 한국어면 한국어, 아니면 영어로 나온다. 문자열은 `tr("한국어", "English")`로 나란히 쓴다([Localization.swift](Sources/CutRepeater/Localization.swift)). 아이폰 페이지는 아이폰 언어(`navigator.language`)를 따른다.
 - X로 미재생 문장을 표시한다(VideoCutter의 버림 표시와 같은 모양). 반복재생의 ↑↓·A/D 이동은 X 문장을 건너뛰고, 연속재생은 X 문장도 재생한다. 번호 클릭은 X 문장도 재생한다.
 
 ## 개발
@@ -38,6 +40,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
   - `CUTREPEATER_PLAY=<n>`: 로딩이 끝나면 n번째 문장을 재생한다
   - `CUTREPEATER_NAV=1,-1`: 그다음 1초 간격으로 ↓, ↑ 이동을 하고 도착한 문장 번호를 출력한다
   - `CUTREPEATER_DEBUG=1`: 반복 모드가 멈출 때 시각과, 타임라인이 자동 스크롤할 때 대상 줄을 출력한다
+  - `CUTREPEATER_REMOTE=1`: 아이폰 리모컨 서버를 켠다. `CUTREPEATER_REMOTE_PORT`로 포트를 바꿀 수 있다(실행 중인 앱과 함께 시험할 때). 확인: `curl -X POST "localhost:8765/cmd/next?t=$(defaults read local.cutrepeater remoteToken)"`(play / prev / next / mode / subs), 상태: `GET /state?t=…`
   - `CUTREPEATER_ZOOM=3`: 타임라인 확대 단계(1~4)
   - `CUTREPEATER_SCROLLTEST=1`: 타임라인을 첫 줄부터 끝 줄까지 한 줄씩 스크롤하고 걸린 시간(ms/줄)을 출력한 뒤 종료한다(성능 측정)
 - 문장 분리 기본값은 `SplitParams`([SentenceSplitter.swift](Sources/CutRepeater/SentenceSplitter.swift))에 있다.
