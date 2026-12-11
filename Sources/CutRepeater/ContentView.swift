@@ -5,6 +5,7 @@ struct ContentView: View {
     /// Owned by the app, so the menu commands (Open, Open Recent, YouTube) can reach it.
     @Bindable var model: ProjectModel
     private let recent = RecentStore.shared
+    @Bindable private var remote = RemoteServer.shared
     @ViewState private var keyMonitor: Any?
     @ViewState private var wheelMonitor: Any?
 
@@ -38,6 +39,7 @@ struct ContentView: View {
         }
         .onAppear {
             installKeyMonitor()
+            remote.attach(model)
             // CUTREPEATER_OPEN=<file> opens a file at launch. (A plain path argument would make
             // AppKit treat it as a document and skip creating the main window.)
             let env = ProcessInfo.processInfo.environment
@@ -88,6 +90,9 @@ struct ContentView: View {
             } onCancel: {
                 model.showYouTubePrompt = false
             }
+        }
+        .sheet(isPresented: $remote.showSheet) {
+            RemoteSheet(server: remote) { remote.showSheet = false }
         }
         .onDisappear {
             model.flushSave()
@@ -341,6 +346,9 @@ struct ContentView: View {
                 Text(message).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
             }
             Spacer()
+            if remote.isRunning {
+                RemoteIndicator(server: remote)
+            }
             if model.isTranscribing {
                 HStack(spacing: 4) {
                     Image(systemName: "waveform.badge.mic")
@@ -533,6 +541,23 @@ private struct PlaybackBadge: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// Status bar: the iPhone remote is on (green for a moment after each command). Opens its sheet.
+private struct RemoteIndicator: View {
+    let server: RemoteServer
+
+    var body: some View {
+        SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
+            let recent = server.lastCommandAt.map { context.date.timeIntervalSince($0) < 3 } ?? false
+            Button { server.showSheet = true } label: {
+                Image(systemName: "iphone.gen3.radiowaves.left.and.right")
+                    .foregroundStyle(recent ? Color.green : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("아이폰 리모컨 켜짐 — 눌러서 연결 주소 보기")
+        }
     }
 }
 

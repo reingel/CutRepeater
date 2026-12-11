@@ -40,6 +40,8 @@ struct CutRepeaterApp: App {
                 Button("YouTube 열기…") { model.showYouTubePrompt = true }
                     .keyboardShortcut("u")
                 RecentMenu(model: model)
+                Divider()
+                Button("아이폰 리모컨…") { RemoteServer.shared.showSheet = true }
             }
         }
     }
