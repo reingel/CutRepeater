@@ -62,7 +62,13 @@ final class ProjectModel {
     // Timeline zoom (1 = whole file in as few rows as fit the sentence numbers)
     /// Zoom levels 1×, 2×, 3×, 4× (whole steps only).
     static let zoomRange = 1.0...4.0
-    var zoom: Double = 1
+    /// Remembered across launches (UserDefaults `timelineZoom`).
+    var zoom: Double = {
+        let saved = UserDefaults.standard.double(forKey: "timelineZoom")
+        return ProjectModel.zoomRange.contains(saved) ? saved : 1
+    }() {
+        didSet { UserDefaults.standard.set(zoom, forKey: "timelineZoom") }
+    }
     /// The timeline's frame in window coordinates (AppKit, bottom-left origin), for wheel zooming.
     @ObservationIgnored var timelineFrame: CGRect = .zero
 
