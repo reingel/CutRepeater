@@ -1,6 +1,7 @@
 /// The iPhone remote page served by `RemoteServer`. The top third holds two toggles — continuous /
 /// repeat mode (M) and subtitles on / off (V); the bottom two thirds take gestures — tap = Space
-/// (play / pause), swipe left = A (previous), swipe right = D (next), swipe up = S (replay the sentence).
+/// (play / pause), double tap = V (subtitles), swipe left = A (previous), swipe right = D (next),
+/// swipe up = S (replay the sentence).
 /// Text follows the phone's language (Korean or English).
 enum RemotePage {
     static let html = #"""
@@ -42,6 +43,7 @@ enum RemotePage {
   #flash { font-size: 64px; font-weight: 700; opacity: 0; transition: opacity .6s;
     font-variant-numeric: tabular-nums; pointer-events: none; }
   #flash.show { opacity: 1; transition: none; }
+  #flash.text { font-size: 36px; }
 </style>
 </head>
 <body>
@@ -56,11 +58,11 @@ enum RemotePage {
 <script>
 const ko = (navigator.language || '').toLowerCase().startsWith('ko');
 const L = ko ? {
-  hint: '탭 재생/정지 · ← 이전 · 다음 → · ↑ 다시', cont: '연속 재생', rep: '반복 재생', modeKey: 'M',
+  hint: '탭 재생/정지 · 두 번 탭 자막 · ← 이전 · 다음 → · ↑ 다시', cont: '연속 재생', rep: '반복 재생', modeKey: 'M',
   subsOn: '자막 켬', subsOff: '자막 끔', subsNone: '자막 없음', subsKey: 'V',
   token: '주소를 다시 여세요', nomedia: '미디어 없음', offline: '연결 안 됨'
 } : {
-  hint: 'Tap play/pause · ← previous · next → · ↑ replay', cont: 'Continuous', rep: 'Repeat', modeKey: 'M',
+  hint: 'Tap play/pause · double tap subtitles · ← previous · next → · ↑ replay', cont: 'Continuous', rep: 'Repeat', modeKey: 'M',
   subsOn: 'Subtitles on', subsOff: 'Subtitles off', subsNone: 'No subtitles', subsKey: 'V',
   token: 'Open the address again', nomedia: 'No media', offline: 'Not connected'
 };
@@ -75,6 +77,7 @@ let flashTimer = null, start = null;
 
 function show(text, error) {
   flash.textContent = text;
+  flash.classList.toggle('text', text.length > 6);
   flash.classList.add('show');
   pad.classList.toggle('error', !!error);
   clearTimeout(flashTimer);
@@ -117,9 +120,10 @@ async function send(cmd, quiet) {
     const r = await fetch('/cmd/' + cmd + '?t=' + encodeURIComponent(token), { method: 'POST', cache: 'no-store' });
     const s = await r.json();
     render(s);
-    if (cmd === 'mode' || cmd === 'subs') return;
+    if (quiet) return;  // the top buttons show their own state
     if (!s.ok) { show(s.error === 'token' ? L.token : L.nomedia, true); return; }
     if (cmd === 'play') show(s.playing ? '▶' : '❚❚');
+    else if (cmd === 'subs') show(!s.hasSubs ? L.subsNone : s.subs ? L.subsOn : L.subsOff);
     else if (cmd === 'prev') show('◀ ' + s.sentence);
     else if (cmd === 'replay') show('↺ ' + s.sentence);
     else show(s.sentence + ' ▶');
@@ -134,11 +138,26 @@ function begin(x, y) {
   start = { x, y, t: Date.now() };
 }
 
+// A tap waits briefly for a second one: one tap = play / pause, two = subtitles on / off.
+const DOUBLE_TAP_MS = 250;
+let pendingTap = null;
+
+function tap(x, y) {
+  if (pendingTap && Math.hypot(x - pendingTap.x, y - pendingTap.y) < 60) {
+    clearTimeout(pendingTap.timer);
+    pendingTap = null;
+    send('subs');
+    return;
+  }
+  if (pendingTap) { clearTimeout(pendingTap.timer); send('play'); }  // far apart: two separate taps
+  pendingTap = { x, y, timer: setTimeout(() => { pendingTap = null; send('play'); }, DOUBLE_TAP_MS) };
+}
+
 function end(x, y) {
   if (!start) return;
   const dx = x - start.x, dy = y - start.y, dt = Date.now() - start.t;
   start = null;
-  if (Math.abs(dx) < 15 && Math.abs(dy) < 15 && dt < 500) send('play');
+  if (Math.abs(dx) < 15 && Math.abs(dy) < 15 && dt < 500) tap(x, y);
   else if (Math.abs(dx) >= 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) send(dx < 0 ? 'prev' : 'next');
   else if (dy <= -50 && -dy > 1.5 * Math.abs(dx)) send('replay');
 }
