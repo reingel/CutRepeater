@@ -9,6 +9,10 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 
 ## 기능
 - 열기: mp4, mp3를 불러온다.
+- YouTube 열기(⌘U, 링크 끌어다 놓기도 가능): 내려받지 않고 스트림으로 바로 재생한다. yt-dlp로 HLS 주소를 얻어 AVPlayer로 재생하고, 실패하면 H.264+AAC 스트림을 합친 composition으로 대신한다. 파형은 ffmpeg가 오디오 스트림을 파이프로 읽어 만들고, 타임라인 썸네일은 YouTube storyboard 이미지를 잘라 쓴다. 스트림 URL이 만료되어 재생이 실패하면 다시 해석해 이어서 재생한다.
+- YouTube 자막: 말하는 언어의 수동 자막을, 없으면 자동 자막(`<lang>-orig`)을 json3로 받아 문장 단위로 다시 나눈다([SentenceSegmenter.swift](Sources/CutRepeater/SentenceSegmenter.swift)). 문장 부호에서 끊고, 너무 긴 문장은 쉼표·쉼에서 나누고, 짧은 조각은 이웃과 합친다. 이 문장 자막의 경계로 구분선을 만든다. 로컬 .srt는 문장 재구성 없이 줄 단위 그대로 쓴다.
+- 자막이 없거나 자동 자막에 문장 부호가 거의 없으면 faster-whisper(small)로 백그라운드 받아쓰기를 한다. 끝나면 자막과 구분선을 새로 만든다(손으로 고친 구분선이 있으면 Split을 기다린다). 사이드 패널의 "Whisper로 받아쓰기"로 직접 실행할 수도 있다.
+- 최근 항목 열기: 파일 메뉴와 첫 화면에 파일·YouTube 영상을 최근 순으로 15개까지 보여준다(UserDefaults `recentMedia`).
 - mp4의 경우 재생영상과 타임라인, mp3는 타임라인(음성파형)을 보여준다.
 - 문장단위로 구분하고 구분선을 나타낸다.
 - 재생커서와 구분선 이동 가능(VideoCutter 참조)
@@ -17,15 +21,19 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - 같은 이름의 .srt 파일이 있으면 불러와 영상 영역에 자막을 표시한다(mp3는 파형 아래, V 키로 보이기/숨기기).
 - .srt가 있으면 자막 경계를 참고해 구분선을 추가한다(근처 쉼에 맞춤, 자막 안의 쉼 구분선은 제거).
 - 마지막 재생 위치를 저장하고 열 때 복원한다.
-- 앱을 실행하면 마지막으로 학습한 파일을 자동으로 연다(UserDefaults `lastMediaPath`, `CUTREPEATER_OPEN`이 있으면 그 파일이 우선).
+- 앱을 실행하면 마지막으로 학습한 파일이나 YouTube 영상을 자동으로 연다(UserDefaults `lastMediaPath`에 경로나 YouTube URL, `CUTREPEATER_OPEN`이 있으면 그것이 우선).
 - X로 미재생 문장을 표시한다(VideoCutter의 버림 표시와 같은 모양). 반복재생의 ↑↓·A/D 이동은 X 문장을 건너뛰고, 연속재생은 X 문장도 재생한다. 번호 클릭은 X 문장도 재생한다.
 
 ## 개발
 - SwiftPM + SwiftUI(macOS 15+), Xcode 없이 Command Line Tools로 빌드한다. 미디어 분석은 Homebrew `ffmpeg`/`ffprobe` CLI를 호출하고, 재생은 AVPlayer로 한다.
 - 빌드: `swift build` / 앱 번들: `scripts/build_app.sh` → `CutRepeater.app`
 - 앱 아이콘: `swift scripts/make_icon.swift`로 `Resources/AppIcon.icns`(+미리보기 `AppIcon.png`)를 다시 그린다.
-- 문장 분리 점검(GUI 없이): `.build/debug/CutRepeater --selftest <파일> [--params 무음기준dB,최소쉼,최소문장,최대문장] [--no-srt]`
-- 파일을 연 채로 실행: `CUTREPEATER_OPEN=<파일> ./CutRepeater.app/Contents/MacOS/CutRepeater`
+- 문장 분리 점검(GUI 없이): `.build/debug/CutRepeater --selftest <파일 | YouTube URL·ID> [--params 무음기준dB,최소쉼,최소문장,최대문장] [--no-srt] [--whisper]`
+  - YouTube면 자막 출처, 단어 수, 앞부분 문장을 출력한다. `--whisper`는 YouTube 자막 대신 Whisper 받아쓰기를 쓴다(캐시가 있으면 캐시).
+- YouTube 의존성: `yt-dlp`(+ JS 런타임 deno), faster-whisper가 설치된 python3. 앱이 Homebrew·conda·`~/.local/bin`과 PATH에서 찾는다. `CUTREPEATER_YTDLP`, `CUTREPEATER_PYTHON`으로 경로를 지정할 수 있다.
+- YouTube 영상별 데이터(구분선 `project.cutrepeater.json`, 받은 자막 json3, `whisper.small.json`)는 `~/Library/Application Support/CutRepeater/YouTube/<영상 ID>/`에 둔다. 스트림 URL은 만료되므로 저장하지 않는다.
+- googlevideo는 끝이 열린 요청을 재생 속도 정도로 느리게 보낸다. ffmpeg로 스트림을 읽을 때는 `-request_size`로 범위를 나눠 요청한다(`MediaService.httpInputArgs`).
+- 파일을 연 채로 실행: `CUTREPEATER_OPEN=<파일 | YouTube URL> ./CutRepeater.app/Contents/MacOS/CutRepeater`
   - `CUTREPEATER_REPEAT=1`: 반복 모드로 연다
   - `CUTREPEATER_PLAY=<n>`: 로딩이 끝나면 n번째 문장을 재생한다
   - `CUTREPEATER_NAV=1,-1`: 그다음 1초 간격으로 ↓, ↑ 이동을 하고 도착한 문장 번호를 출력한다
@@ -33,7 +41,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
   - `CUTREPEATER_ZOOM=3`: 타임라인 확대 단계(1~4)
   - `CUTREPEATER_SCROLLTEST=1`: 타임라인을 첫 줄부터 끝 줄까지 한 줄씩 스크롤하고 걸린 시간(ms/줄)을 출력한 뒤 종료한다(성능 측정)
 - 문장 분리 기본값은 `SplitParams`([SentenceSplitter.swift](Sources/CutRepeater/SentenceSplitter.swift))에 있다.
-- 구분선은 미디어 옆 `<파일 이름>.cutrepeater.json`에 저장된다([SidecarStore.swift](Sources/CutRepeater/SidecarStore.swift)).
+- 구분선은 미디어 옆 `<파일 이름>.cutrepeater.json`에 저장된다(YouTube는 위 영상 폴더, 위치는 `MediaSource.sidecarURL`, [SidecarStore.swift](Sources/CutRepeater/SidecarStore.swift)).
 - macOS 27 SDK의 `@State`는 Xcode 전용 매크로라서 CLT에서 빌드되지 않는다. 대신 `@ViewState`(typealias)를 쓴다.
 - 타임라인 행은 `LazyVStack`으로 그린다. `VStack`으로 그리면 썸네일이 도착할 때마다 모든 행이 다시 그려진다. 그러면 메인 스레드가 밀려 반복 모드 정지가 0.8초까지 늦어진 적이 있다.
 - NSEvent 로컬 모니터에서는 그 이벤트 종류에 있는 속성만 읽는다. 예를 들어 휠 이벤트에서 `magnification`을 읽으면 NSInternalInconsistencyException이 나고, AppKit이 그 이벤트를 버려서 휠 스크롤이 통째로 동작하지 않는다.

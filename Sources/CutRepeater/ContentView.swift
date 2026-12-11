@@ -2,7 +2,9 @@ import AppKit
 import SwiftUI
 
 struct ContentView: View {
-    @ViewState private var model = ProjectModel()
+    /// Owned by the app, so the menu commands (Open, Open Recent, YouTube) can reach it.
+    @Bindable var model: ProjectModel
+    private let recent = RecentStore.shared
     @ViewState private var keyMonitor: Any?
     @ViewState private var wheelMonitor: Any?
 
@@ -27,7 +29,7 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 980, minHeight: 600)
-        .navigationTitle(model.mediaURL?.lastPathComponent ?? "CutRepeater")
+        .navigationTitle(model.displayTitle ?? "CutRepeater")
         .alert("오류", isPresented: Binding(get: { model.errorMessage != nil },
                                            set: { if !$0 { model.errorMessage = nil } })) {
             Button("확인") { model.errorMessage = nil }
@@ -44,7 +46,7 @@ struct ContentView: View {
                 model.openLastFile()  // continue where the last session left off
             }
             if let path = env["CUTREPEATER_OPEN"] {
-                model.open(URL(fileURLWithPath: path))
+                model.open(MediaSource(string: path) ?? .file(URL(fileURLWithPath: path)))
                 // dev: CUTREPEATER_REPEAT=1|0 sets the mode, CUTREPEATER_PLAY=<n> plays sentence n once loaded.
                 Task {
                     while model.envelope == nil || !model.playback.isReady {
@@ -68,11 +70,24 @@ struct ContentView: View {
             model.flushSave()
         }
         .dropDestination(for: URL.self) { urls, _ in
+            // A YouTube link dragged from the browser, or a media file.
+            if let id = urls.lazy.compactMap({ MediaSource.youtubeID(in: $0.absoluteString) }).first {
+                model.open(.youtube(id: id))
+                return true
+            }
             guard let url = urls.first(where: {
-                MediaService.supportedExtensions.contains($0.pathExtension.lowercased())
+                $0.isFileURL && MediaService.supportedExtensions.contains($0.pathExtension.lowercased())
             }) else { return false }
             model.open(url)
             return true
+        }
+        .sheet(isPresented: $model.showYouTubePrompt) {
+            YouTubeOpenSheet { id in
+                model.showYouTubePrompt = false
+                model.open(.youtube(id: id))
+            } onCancel: {
+                model.showYouTubePrompt = false
+            }
         }
         .onDisappear {
             model.flushSave()
@@ -88,12 +103,17 @@ struct ContentView: View {
         ZStack {
             Color.black
             if model.info == nil {
-                if model.mediaURL == nil && !model.isBusy {
+                if model.source == nil && !model.isBusy {
                     VStack(spacing: 10) {
                         Image(systemName: "waveform").font(.system(size: 48))
                         Text("Open 버튼(⌘O)으로 영상(.mp4) 또는 음성(.mp3) 파일을 열거나 창에 끌어다 놓으세요")
+                        Text("YouTube 링크는 YouTube 버튼(⌘U)으로 엽니다 (내려받지 않고 바로 재생)")
                         Text("쉼(무음)을 찾아 문장 단위로 나누고, 반복 재생으로 한 문장씩 들을 수 있습니다")
                             .font(.callout)
+                        if !recent.items.isEmpty {
+                            RecentList(items: Array(recent.items.prefix(8))) { model.openRecent($0) }
+                                .padding(.top, 18)
+                        }
                     }
                     .foregroundStyle(.secondary)
                 }
@@ -128,10 +148,15 @@ struct ContentView: View {
     private var sidePanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 8) {
+                // ⌘O / ⌘U live in the File menu (with Open Recent).
                 PanelButton(title: "Open", subtitle: "영상·음성 열기", systemImage: "folder", shortcut: "⌘O") {
                     model.chooseFile()
                 }
-                .keyboardShortcut("o")
+
+                PanelButton(title: "YouTube", subtitle: "링크로 바로 재생", systemImage: "play.rectangle",
+                            shortcut: "⌘U") {
+                    model.showYouTubePrompt = true
+                }
 
                 PanelButton(title: "Split", subtitle: "문장 단위로 다시 나누기", systemImage: "scissors",
                             shortcut: "⌘K") {
@@ -174,13 +199,17 @@ struct ContentView: View {
                 if model.subtitles != nil {
                     Toggle(isOn: Binding(get: { model.params.useSubtitles },
                                          set: { model.params.useSubtitles = $0; autoSplit() })) {
-                        Text("자막(.srt) 경계도 구분선으로").font(.caption)
+                        Text(model.isYouTube ? "자막 문장 경계도 구분선으로" : "자막(.srt) 경계도 구분선으로").font(.caption)
                     }
                     .toggleStyle(.checkbox)
                     .help("자막과 자막 사이에도 구분선을 넣습니다. 위치는 근처의 쉼에 맞춥니다.")
                 }
             }
             .disabled(model.envelope == nil)
+
+            if model.isYouTube && model.info != nil {
+                youTubeSubtitlePanel
+            }
 
             Divider()
 
@@ -215,6 +244,39 @@ struct ContentView: View {
         .background(.background.secondary)
     }
 
+    /// Where the YouTube subtitles came from, and Whisper transcription.
+    private var youTubeSubtitlePanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("자막").font(.callout.weight(.medium))
+            Text(model.subtitleSourceLabel ?? "자막 없음")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if model.isTranscribing {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(model.whisperPhase ?? "").font(.caption)
+                    if let p = model.whisperProgress {
+                        Text("\(Int(p * 100))%").font(.caption).monospacedDigit()
+                    }
+                    Spacer()
+                    Button("중지") { model.cancelWhisper() }.controlSize(.small)
+                }
+                Text("받아쓰는 동안에도 학습할 수 있습니다. 끝나면 자막과 구분선을 새로 만듭니다.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else if model.subtitleSource != WhisperService.sourceTag {
+                Button {
+                    model.startWhisper()
+                } label: {
+                    Label("Whisper로 받아쓰기", systemImage: "waveform.badge.mic")
+                }
+                .controlSize(.small)
+                .disabled(model.envelope == nil)
+                .help("faster-whisper(\(WhisperService.model))로 음성을 받아써서 문장부호가 있는 자막을 만들고 문장을 다시 나눕니다. 백그라운드에서 실행됩니다.")
+            }
+        }
+    }
+
     /// Re-split after a slider is released, unless boundaries were edited by hand (then ⌘K asks first).
     private func autoSplit() {
         if model.edited {
@@ -227,6 +289,8 @@ struct ContentView: View {
     private static let helpSections: [(title: String, items: [(String, String)])] = [
         ("파일", [
             ("⌘O", "열기 (끌어다 놓기도 가능)"),
+            ("⌘U", "YouTube 링크 열기 (내려받지 않고 재생)"),
+            ("파일 메뉴", "최근 항목 열기"),
             ("⌘K", "문장 다시 나누기 (Split)"),
         ]),
         ("재생", [
@@ -236,7 +300,7 @@ struct ContentView: View {
             ("S", "현재 문장 처음부터 재생"),
             ("↑ / ↓, A / D", "이전 / 다음 문장 재생"),
             ("번호 클릭", "그 문장 재생"),
-            ("V", "자막 보기 / 숨기기 (.srt가 있을 때)"),
+            ("V", "자막 보기 / 숨기기 (.srt·YouTube 자막)"),
             ("X", "현재 문장 미재생 표시 / 해제 (반복 재생의 ↑↓·A/D가 건너뜀)"),
         ]),
         ("커서", [
@@ -273,6 +337,16 @@ struct ContentView: View {
                 Text(message).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
             }
             Spacer()
+            if model.isTranscribing {
+                HStack(spacing: 4) {
+                    Image(systemName: "waveform.badge.mic")
+                    Text(model.whisperProgress.map { "\(model.whisperPhase ?? "") \(Int($0 * 100))%" }
+                         ?? (model.whisperPhase ?? ""))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+                .help("Whisper가 백그라운드에서 받아쓰는 중입니다")
+            }
             if model.info != nil {
                 HStack(spacing: 4) {
                     Text("타임라인 확대").foregroundStyle(.secondary)
@@ -612,5 +686,82 @@ private final class ZoomAccumulator: @unchecked Sendable {
         total -= CGFloat(steps) * step
         if phase.contains(.ended) || phase.contains(.cancelled) { total = 0 }
         return steps
+    }
+}
+
+/// Recently opened files and YouTube videos, shown while nothing is open.
+private struct RecentList: View {
+    let items: [RecentStore.Item]
+    let open: (RecentStore.Item) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("최근 항목").font(.callout.weight(.semibold)).foregroundStyle(.primary)
+            ForEach(items) { item in
+                Button {
+                    open(item)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.isYouTube ? "play.rectangle" : "doc")
+                            .frame(width: 18)
+                        Text(item.title).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 12)
+                        Text(item.openedAt, format: .relative(presentation: .named))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(item.mediaSource?.isMissing == true ? 0.4 : 1)
+                .help(item.source)
+            }
+        }
+        .frame(width: 460)
+    }
+}
+
+/// Asks for a YouTube link (or video ID); filled in from the clipboard when it holds one.
+struct YouTubeOpenSheet: View {
+    let onOpen: (String) -> Void
+    let onCancel: () -> Void
+    @ViewState private var text = ""
+    @FocusState private var focused: Bool
+
+    private var videoID: String? { MediaSource.youtubeID(in: text) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("YouTube 열기").font(.headline)
+            Text("영상 링크나 ID를 붙여넣으세요. 내려받지 않고 바로 재생하며, 자막이 있으면 문장 단위로 정리합니다.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("https://www.youtube.com/watch?v=…", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit { if let videoID { onOpen(videoID) } }
+            if !text.isEmpty && videoID == nil {
+                Text("YouTube 링크로 보이지 않습니다.").font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("취소", role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
+                Button("열기") { if let videoID { onOpen(videoID) } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(videoID == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .onAppear {
+            if let clip = NSPasteboard.general.string(forType: .string), MediaSource.youtubeID(in: clip) != nil,
+               clip.contains("youtu") {
+                text = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            focused = true
+        }
     }
 }

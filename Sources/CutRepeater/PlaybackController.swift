@@ -73,9 +73,19 @@ final class PlaybackController {
         }
     }
 
+    /// Called when the current item fails (e.g. an expired YouTube stream URL answers 403).
+    @ObservationIgnored var onFailure: ((String) -> Void)?
+    @ObservationIgnored private var failObserver: NSObjectProtocol?
+    @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+
     func load(_ url: URL) {
-        let item = AVPlayerItem(url: url)
+        load(item: AVPlayerItem(url: url))
+    }
+
+    /// Plays `item` (a local file, an HLS stream or a composition of remote streams) from `currentTime`.
+    func load(item: AVPlayerItem) {
         player.replaceCurrentItem(with: item)
+        observeFailure(of: item)
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
@@ -96,7 +106,33 @@ final class PlaybackController {
         seek(to: currentTime)
     }
 
+    private func observeFailure(of item: AVPlayerItem) {
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        failObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            MainActor.assumeIsolated { self?.failed(error?.localizedDescription ?? "재생 실패") }
+        }
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            let message = item.error?.localizedDescription ?? "재생 실패"
+            Task { @MainActor in self?.failed(message) }
+        }
+    }
+
+    private func failed(_ message: String) {
+        guard isReady else { return }
+        player.pause()
+        isPlaying = false
+        clearBoundary()
+        onFailure?(message)
+    }
+
     func unload() {
+        statusObservation = nil
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        failObserver = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         clearBoundary()
@@ -168,7 +204,8 @@ final class PlaybackController {
 
     /// Moves the playhead by `step` seconds; for video, paused, AVPlayer steps by decoded frames.
     func step(_ count: Int, by step: Double, frames: Bool) {
-        guard frames, !isPlaying, isReady, let item = player.currentItem, !isSeeking else {
+        guard frames, !isPlaying, isReady, let item = player.currentItem, !isSeeking,
+              count > 0 ? item.canStepForward : item.canStepBackward else {
             jump(by: Double(count) * step)
             return
         }

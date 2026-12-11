@@ -201,8 +201,16 @@ enum MediaService {
     /// Decodes the first audio track to 8 kHz mono and measures it in 10 ms hops.
     static func audioEnvelope(_ url: URL, duration: Double,
                               onProgress: @escaping @Sendable (Double) -> Void) async throws -> Envelope {
+        try await audioEnvelope(input: url.path, headers: [:], duration: duration, onProgress: onProgress)
+    }
+
+    /// `input` is a file path or a stream URL (read through a pipe, nothing written to disk);
+    /// `headers` are sent with HTTP requests.
+    static func audioEnvelope(input: String, headers: [String: String], duration: Double,
+                              onProgress: @escaping @Sendable (Double) -> Void) async throws -> Envelope {
         let builder = EnvelopeBuilder()
-        let args = ["-hide_banner", "-nostats", "-v", "error", "-i", url.path, "-map", "0:a:0", "-vn",
+        let args = ["-hide_banner", "-nostats", "-v", "error"] + httpInputArgs(headers) +
+                   ["-i", input, "-map", "0:a:0", "-vn",
                     "-ac", "1", "-ar", "\(Envelope.sampleRate)", "-f", "f32le", "pipe:1"]
         _ = try await FFmpeg.run("ffmpeg", args, onStdoutData: { chunk in
             if let t = builder.feed(chunk, reportEvery: duration / 100), duration > 0 {
@@ -210,6 +218,22 @@ enum MediaService {
             }
         })
         return builder.finish()
+    }
+
+    /// ffmpeg input options for an HTTP stream: User-Agent and other headers, bounded range
+    /// requests, and reconnecting when the connection drops.
+    static func httpInputArgs(_ headers: [String: String]) -> [String] {
+        guard !headers.isEmpty else { return [] }
+        var args: [String] = []
+        if let ua = headers["User-Agent"] { args += ["-user_agent", ua] }
+        let other = headers.filter { $0.key != "User-Agent" }
+            .map { "\($0.key): \($0.value)\r\n" }.sorted().joined()
+        if !other.isEmpty { args += ["-headers", other] }
+        // googlevideo throttles open-ended requests to about playback speed; bounded ranges come
+        // at full speed (yt-dlp does the same with its 10 MB chunks).
+        args += ["-request_size", "4194304", "-multiple_requests", "1",
+                 "-reconnect", "1", "-reconnect_delay_max", "5"]
+        return args
     }
 
     // MARK: Still images (video only)
