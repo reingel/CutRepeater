@@ -339,6 +339,7 @@ private struct TimelineRow: View, Equatable {
                     .frame(width: width, height: TimelineView.waveHeight)
             }
 
+            bookmarkOverlay
             skipOverlay
 
             SegmentLabels(model: model, playback: model.playback, t0: t0, t1: t1, width: width, height: height)
@@ -365,6 +366,29 @@ private struct TimelineRow: View, Equatable {
 }
 
 extension TimelineRow {
+    /// Tints bookmarked sentences (B) green below the number band, with a line along the top.
+    fileprivate var bookmarkOverlay: some View {
+        let bounds = model.bounds
+        let marks = model.bookmarked
+        let range = model.segments(in: t0, t1).clamped(to: 0..<min(marks.count, bounds.count - 1))
+        return ZStack(alignment: .topLeading) {
+            ForEach(range, id: \.self) { i in
+                let a = max(bounds[i], t0), b = min(bounds[i + 1], t1)
+                if marks[i], b > a {
+                    let x0 = CGFloat((a - t0) / (t1 - t0)) * width
+                    let x1 = CGFloat((b - t0) / (t1 - t0)) * width
+                    VStack(spacing: 0) {
+                        Color.green.frame(height: 3)
+                        Color.green.opacity(0.2)
+                    }
+                    .frame(width: max(0, x1 - x0), height: height - TimelineView.labelHeight)
+                    .offset(x: x0, y: TimelineView.labelHeight)
+                }
+            }
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+    }
+
     /// Darkens sentences marked with X (below the number band).
     fileprivate var skipOverlay: some View {
         let bounds = model.bounds
@@ -392,7 +416,8 @@ extension TimelineRow {
     }
 }
 
-/// Sentence numbers in the top band. Sentences marked with X show a struck-through grey number.
+/// Sentence numbers in the top band. Sentences marked with X show a struck-through grey number,
+/// bookmarked ones a green capsule.
 /// The sentence under the playhead is drawn by `CurrentSentenceMark`, so a change of sentence
 /// redraws only that, not every number.
 private struct SegmentLabels: View {
@@ -406,14 +431,16 @@ private struct SegmentLabels: View {
     var body: some View {
         let bounds = model.bounds
         let skipped = model.skipped
+        let bookmarked = model.bookmarked
         let range = model.segments(in: t0, t1).clamped(to: 0..<(bounds.count - 1))
         ZStack(alignment: .topLeading) {
             ForEach(range, id: \.self) { i in
                 SegmentLabel(index: i, bounds: bounds, t0: t0, t1: t1, width: width, height: height,
-                             isCurrent: false, isSkipped: skipped.indices.contains(i) && skipped[i])
+                             isCurrent: false, isSkipped: skipped.indices.contains(i) && skipped[i],
+                             isBookmarked: bookmarked.indices.contains(i) && bookmarked[i])
             }
             CurrentSentenceMark(playback: playback, range: range, bounds: bounds, skipped: skipped,
-                                t0: t0, t1: t1, width: width, height: height)
+                                bookmarked: bookmarked, t0: t0, t1: t1, width: width, height: height)
         }
         .frame(width: width, height: height, alignment: .topLeading)
     }
@@ -425,6 +452,7 @@ private struct CurrentSentenceMark: View {
     let range: Range<Int>
     let bounds: [Double]
     let skipped: [Bool]
+    let bookmarked: [Bool]
     let t0: Double
     let t1: Double
     let width: CGFloat
@@ -434,7 +462,8 @@ private struct CurrentSentenceMark: View {
         let i = playback.currentSegment
         if range.contains(i) {
             SegmentLabel(index: i, bounds: bounds, t0: t0, t1: t1, width: width, height: height,
-                         isCurrent: true, isSkipped: skipped.indices.contains(i) && skipped[i])
+                         isCurrent: true, isSkipped: skipped.indices.contains(i) && skipped[i],
+                         isBookmarked: bookmarked.indices.contains(i) && bookmarked[i])
         }
     }
 }
@@ -449,6 +478,7 @@ private struct SegmentLabel: View {
     let height: CGFloat
     let isCurrent: Bool
     let isSkipped: Bool
+    let isBookmarked: Bool
 
     private func x(_ t: Double) -> CGFloat { CGFloat((t - t0) / (t1 - t0)) * width }
 
@@ -463,12 +493,16 @@ private struct SegmentLabel: View {
                 Text("\(index + 1)")
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .strikethrough(isSkipped)
-                    .foregroundStyle(isCurrent ? Color.white : (isSkipped ? Color.secondary : Color.primary))
+                    .foregroundStyle(isCurrent ? Color.white
+                                     : isBookmarked ? Color.white : (isSkipped ? Color.secondary : Color.primary))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
                     .background(isCurrent ? (isSkipped ? Color.gray : Color.accentColor)
+                                          : isBookmarked ? Color.green
                                           : (isSkipped ? Color.clear : Color.accentColor.opacity(0.25)),
                                 in: Capsule())
+                    // The current sentence's capsule takes the accent colour; keep a green ring for its bookmark.
+                    .overlay { if isCurrent && isBookmarked { Capsule().stroke(Color.green, lineWidth: 2) } }
                     .fixedSize()
                     .frame(height: TimelineView.labelHeight)
                     .opacity(x1 - x0 > 22 ? 1 : 0)

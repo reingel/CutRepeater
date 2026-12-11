@@ -27,9 +27,12 @@ final class ProjectModel {
         didSet {
             playback.cuts = cuts
             updateBounds()
-            // Edits adjust `skipped` first; this only guards against a mismatch.
+            // Edits adjust `skipped` / `bookmarked` first; this only guards against a mismatch.
             if skipped.count != cuts.count + 1 {
                 skipped = Array((skipped + Array(repeating: false, count: cuts.count + 1)).prefix(cuts.count + 1))
+            }
+            if bookmarked.count != cuts.count + 1 {
+                bookmarked = Array((bookmarked + Array(repeating: false, count: cuts.count + 1)).prefix(cuts.count + 1))
             }
             scheduleSave()
         }
@@ -38,6 +41,9 @@ final class ProjectModel {
     /// navigation (↑/↓, A/D) passes over. Continuous playback and number clicks still play them.
     private(set) var skipped: [Bool] = [false] { didSet { scheduleSave() } }
     var skippedCount: Int { skipped.filter { $0 }.count }
+    /// One flag per sentence: sentences bookmarked with B, tinted on the timeline.
+    private(set) var bookmarked: [Bool] = [false] { didSet { scheduleSave() } }
+    var bookmarkedCount: Int { bookmarked.filter { $0 }.count }
     var selectedCut: Int?
     var params = SplitParams() { didSet { scheduleSave() } }
     /// Boundaries were changed by hand since the last automatic split.
@@ -165,6 +171,7 @@ final class ProjectModel {
         subtitleSource = nil
         captionLanguage = nil
         skipped = [false]
+        bookmarked = [false]
         cuts = []
         selectedCut = nil
         edited = false
@@ -254,6 +261,7 @@ final class ProjectModel {
         repeatMode = saved.repeatMode
         cuts = saved.cuts.filter { $0 > 0 && $0 < duration }.sorted()
         if let s = saved.skipped, s.count == cuts.count + 1 { skipped = s }
+        if let b = saved.bookmarked, b.count == cuts.count + 1 { bookmarked = b }
         edited = saved.edited
         if let p = saved.position, p > 0, p < duration - 0.5 {
             playback.seek(to: p)
@@ -473,16 +481,20 @@ final class ProjectModel {
             new = SentenceSplitter.addSubtitleBoundaries(new, subtitles: subtitles, env: envelope,
                                                          params: params, duration: duration)
         }
-        // Keep X marks: a new sentence is marked if its middle lies in a marked old one.
-        let oldBounds = [0.0] + cuts + [duration], oldSkipped = skipped
+        // Keep X marks and bookmarks: a new sentence is marked if its middle lies in a marked old one.
+        let oldBounds = [0.0] + cuts + [duration]
         let newBounds = [0.0] + new + [duration]
-        let marks = zip(newBounds, newBounds.dropFirst()).map { a, b -> Bool in
-            let mid = (a + b) / 2
-            let i = (oldBounds.dropFirst().firstIndex(where: { mid < $0 }) ?? oldBounds.count - 1) - 1
-            return oldSkipped.indices.contains(i) && oldSkipped[i]
+        func carry(_ old: [Bool]) -> [Bool] {
+            zip(newBounds, newBounds.dropFirst()).map { a, b -> Bool in
+                let mid = (a + b) / 2
+                let i = (oldBounds.dropFirst().firstIndex(where: { mid < $0 }) ?? oldBounds.count - 1) - 1
+                return old.indices.contains(i) && old[i]
+            }
         }
+        let marks = carry(skipped), marks2 = carry(bookmarked)
         cuts = new
         skipped = marks
+        bookmarked = marks2
         selectedCut = nil
         edited = false
         scheduleSave()
@@ -515,6 +527,7 @@ final class ProjectModel {
         guard !cuts.contains(where: { abs($0 - time) < Self.minGap }) else { return nil }
         let segment = segmentIndex(at: time)
         skipped.insert(skipped[segment], at: segment + 1)  // both halves keep the mark
+        bookmarked.insert(bookmarked[segment], at: segment + 1)
         var new = cuts
         new.append(time)
         new.sort()
@@ -540,6 +553,9 @@ final class ProjectModel {
         // The merged sentence stays marked only if both halves were.
         skipped[index] = skipped[index] && skipped[index + 1]
         skipped.remove(at: index + 1)
+        // A bookmark is kept if either half had one.
+        bookmarked[index] = bookmarked[index] || bookmarked[index + 1]
+        bookmarked.remove(at: index + 1)
         cuts.remove(at: index)
         selectedCut = nil
         markEdited()
@@ -630,6 +646,16 @@ final class ProjectModel {
         toggleSkip(currentSegment)
     }
 
+    /// Bookmarks / unbookmarks a sentence (B).
+    func toggleBookmark(_ i: Int) {
+        guard bookmarked.indices.contains(i) else { return }
+        bookmarked[i].toggle()
+    }
+
+    func toggleBookmarkAtPlayhead() {
+        toggleBookmark(currentSegment)
+    }
+
     /// Moves to the start of sentence `i` and plays from there.
     func goToSegment(_ i: Int) {
         guard info != nil else { return }
@@ -683,7 +709,8 @@ final class ProjectModel {
         saveTask = nil
         guard let source, envelope != nil || !cuts.isEmpty else { return }
         let sidecar = Sidecar(cuts: cuts, params: params, repeatMode: repeatMode, edited: edited,
-                              position: playback.currentTime, skipped: skipped, subtitleSource: subtitleSource)
+                              position: playback.currentTime, skipped: skipped, bookmarked: bookmarked,
+                              subtitleSource: subtitleSource)
         do {
             try SidecarStore.save(sidecar, for: source)
         } catch {

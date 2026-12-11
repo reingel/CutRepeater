@@ -312,6 +312,7 @@ struct ContentView: View {
             (tr("번호 클릭", "Click number"), tr("그 문장 재생", "Play that sentence")),
             ("V", tr("자막 보기 / 숨기기 (.srt·YouTube 자막)", "Show / hide subtitles (.srt, YouTube)")),
             ("X", tr("현재 문장 미재생 표시 / 해제 (반복 재생의 ↑↓·A/D가 건너뜀)", "Mark / unmark the sentence as skipped (↑↓, A/D pass it in repeat mode)")),
+            ("B", tr("현재 문장 북마크 / 해제 (녹색으로 표시)", "Bookmark / unbookmark the sentence (tinted green)")),
         ]),
         (tr("커서", "Cursor"), [
             (tr("드래그", "Drag"), tr("커서 이동", "Move the cursor")),
@@ -383,8 +384,10 @@ struct ContentView: View {
                     .help(tr("타임라인 확대", "Zoom in"))
                 }
                 .foregroundStyle(.secondary)
-                Text(model.skippedCount == 0 ? tr("문장 \(model.sentenceCount)개", "\(model.sentenceCount) sentences")
-                     : tr("문장 \(model.sentenceCount)개 · 미재생 \(model.skippedCount)개", "\(model.sentenceCount) sentences · \(model.skippedCount) skipped")).monospacedDigit()
+                Text(tr("문장 \(model.sentenceCount)개", "\(model.sentenceCount) sentences")
+                     + (model.skippedCount == 0 ? "" : tr(" · 미재생 \(model.skippedCount)개", " · \(model.skippedCount) skipped"))
+                     + (model.bookmarkedCount == 0 ? "" : tr(" · 북마크 \(model.bookmarkedCount)개", " · \(model.bookmarkedCount) bookmarked")))
+                    .monospacedDigit()
             }
         }
         .font(.callout)
@@ -483,6 +486,7 @@ struct ContentView: View {
         case 8: model.addCutAtPlayhead()                        // C
         case 9: model.showSubtitles.toggle()                    // V
         case 7: model.toggleSkipAtPlayhead()                    // X
+        case 11: model.toggleBookmarkAtPlayhead()               // B
         default: return false
         }
         return true
@@ -615,6 +619,12 @@ private struct SentencePanel: View {
                         .font(.callout.weight(.semibold))
                         .padding(.horizontal, 8).padding(.vertical, 2)
                         .background(Color.gray, in: Capsule())
+                }
+                if model.bookmarked.indices.contains(i), model.bookmarked[i] {
+                    Label(tr("북마크", "Bookmark"), systemImage: "bookmark.fill")
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Color.green, in: Capsule())
                 }
                 Spacer()
                 Text(String(format: tr("%@ – %@  (%.1f초)", "%@ – %@  (%.1f s)"), formatTime(start), formatTime(end), end - start))
