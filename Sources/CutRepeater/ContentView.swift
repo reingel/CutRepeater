@@ -141,8 +141,8 @@ struct ContentView: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if model.showSubtitles, let subtitles = model.subtitles {
-                        SubtitleText(subtitles: subtitles, playback: model.playback, size: 22)
+                    if model.showSubtitles, model.subtitles != nil {
+                        SubtitleText(model: model, size: 22)
                             .padding(.horizontal, 30)
                             .padding(.bottom, 48)  // above the playback badge
                     }
@@ -648,8 +648,8 @@ private struct SentencePanel: View {
                     SentenceProgress(playback: playback, start: start, end: end)
                 }
                 .frame(maxHeight: 220)
-            if model.showSubtitles, let subtitles = model.subtitles {
-                SubtitleText(subtitles: subtitles, playback: playback, size: 26)
+            if model.showSubtitles, model.subtitles != nil {
+                SubtitleText(model: model, size: 26)
                     .frame(minHeight: 80, alignment: .top)
             }
         }
@@ -657,15 +657,15 @@ private struct SentencePanel: View {
     }
 }
 
-/// The subtitle cue under the playhead, centred, with a dark backing so it reads over video.
+/// The current sentence's subtitle, centred, with a dark backing so it reads over video.
 private struct SubtitleText: View {
-    let subtitles: Subtitles
-    let playback: PlaybackController
+    let model: ProjectModel
     let size: CGFloat
 
     var body: some View {
-        if let cue = subtitles.displayCue(at: playback.currentTime) {
-            Text(cue.text)
+        if let text = model.currentSubtitle {
+            Text(text)
+                .lineLimit(6)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)

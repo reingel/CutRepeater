@@ -60,6 +60,31 @@ struct Subtitles: Sendable {
         return h * 3600 + m * 60 + sec
     }
 
+    /// The cues as timed words, each cue's time shared out by character count, so sentence
+    /// subtitles can follow boundaries edited by hand (an .srt has no word timings). Text written
+    /// without spaces (Japanese, Chinese) is split per character and joined back without spaces.
+    func timedWords() -> (words: [TimedWord], separator: String) {
+        let all = cues.map(\.text).joined()
+        let cjk = all.unicodeScalars.filter {
+            (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value)
+        }.count
+        let noSpaces = cjk * 3 > all.count && all.filter(\.isWhitespace).count * 20 < all.count
+        var words: [TimedWord] = []
+        for cue in cues {
+            let parts = noSpaces
+                ? cue.text.filter { !$0.isWhitespace }.map(String.init)
+                : cue.text.split(whereSeparator: \.isWhitespace).map(String.init)
+            let total = Double(parts.reduce(0) { $0 + $1.count + 1 })
+            var t = cue.start
+            for p in parts {
+                let d = (cue.end - cue.start) * Double(p.count + 1) / total
+                words.append(TimedWord(start: t, end: t + d, text: p))
+                t += d
+            }
+        }
+        return (words, noSpaces ? "" : " ")
+    }
+
     /// The cue showing at time `t`, if any.
     func cue(at t: Double) -> SubtitleCue? {
         // Last cue starting at or before t (binary search), then check it is still on.
