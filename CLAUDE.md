@@ -12,7 +12,8 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - YouTube 열기(⌘U, 링크 끌어다 놓기도 가능): 내려받지 않고 스트림으로 바로 재생한다. yt-dlp로 HLS 주소를 얻어 AVPlayer로 재생하고, 실패하면 H.264+AAC 스트림을 합친 composition으로 대신한다. 파형은 ffmpeg가 오디오 스트림을 파이프로 읽어 만들고, 타임라인 썸네일은 YouTube storyboard 이미지를 잘라 쓴다. 스트림 URL이 만료되어 재생이 실패하면 다시 해석해 이어서 재생한다.
 - YouTube 자막: 말하는 언어의 수동 자막을, 없으면 자동 자막(`<lang>-orig`)을 json3로 받아 문장 단위로 다시 나눈다([SentenceSegmenter.swift](Sources/CutRepeater/SentenceSegmenter.swift)). 문장 부호에서 끊고, 너무 긴 문장은 쉼표·쉼에서 나누고, 짧은 조각은 이웃과 합친다. 이 문장 자막의 경계로 구분선을 만든다. 로컬 .srt는 문장 재구성 없이 줄 단위 그대로 쓴다.
 - 자막이 없거나 자동 자막에 문장 부호가 거의 없으면 faster-whisper(small)로 백그라운드 받아쓰기를 한다. 끝나면 자막과 구분선을 새로 만든다(손으로 고친 구분선이 있으면 Split을 기다린다). 사이드 패널의 "Whisper로 받아쓰기"로 직접 실행할 수도 있다.
-- 최근 항목 열기: 파일 메뉴와 첫 화면에 파일·YouTube 영상을 최근 순으로 15개까지 보여준다(UserDefaults `recentMedia`).
+- 팟캐스트(Apple Podcasts 링크, ⌘U·끌어다 놓기): 에피소드 링크(`?i=<에피소드 ID>`)는 yt-dlp(`apple:podcasts`)로 오디오 주소·제목·길이를 얻고, 한 번 내려받아 `Podcasts/<에피소드 ID>/audio.<확장자>`와 `episode.json`으로 보관한다([PodcastService.swift](Sources/CutRepeater/PodcastService.swift)). 팟캐스트 서버가 요청·클라이언트마다 광고를 달리 끼워 길이가 달라지므로(The Daily: curl 1701초, ffmpeg 1822초) 스트리밍하지 않는다. 프로그램 링크(`id<프로그램>`만)는 iTunes Lookup API(`entity=podcastEpisode`)로 에피소드 목록을 보여 준다(에피소드 ID로 Lookup하면 결과가 없다). 자막이 없으므로 Whisper를 자동으로 돌린다.
+- 최근 항목 열기: 파일 메뉴와 첫 화면에 파일·YouTube 영상·팟캐스트를 최근 순으로 15개까지 보여준다(UserDefaults `recentMedia`).
 - mp4의 경우 재생영상과 타임라인, mp3는 타임라인(음성파형)을 보여준다.
 - 문장단위로 구분하고 구분선을 나타낸다.
 - 재생커서와 구분선 이동 가능(VideoCutter 참조)
@@ -21,7 +22,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - 같은 이름의 .srt 파일이 있으면 불러와 영상 영역에 자막을 표시한다(mp3는 파형 아래, V 키로 보이기/숨기기).
 - .srt가 있으면 자막 경계를 참고해 구분선을 추가한다(근처 쉼에 맞춤, 자막 안의 쉼 구분선은 제거).
 - 마지막 재생 위치를 저장하고 열 때 복원한다.
-- 앱을 실행하면 마지막으로 학습한 파일이나 YouTube 영상을 자동으로 연다(UserDefaults `lastMediaPath`에 경로나 YouTube URL, `CUTREPEATER_OPEN`이 있으면 그것이 우선).
+- 앱을 실행하면 마지막으로 학습한 파일, YouTube 영상, 팟캐스트를 자동으로 연다(UserDefaults `lastMediaPath`에 경로나 YouTube·팟캐스트 URL, `CUTREPEATER_OPEN`이 있으면 그것이 우선).
 - 아이폰 리모컨(파일 메뉴 "아이폰 리모컨…"): 앱이 포트 8765에 작은 HTTP 서버를 열고([RemoteServer.swift](Sources/CutRepeater/RemoteServer.swift)), 아이폰 Safari가 리모컨 페이지([RemotePage.swift](Sources/CutRepeater/RemotePage.swift))를 연다. 화면 위 1/3은 연속/반복 모드(M)와 자막 켜기/끄기(V) 버튼, 아래 2/3에서 탭=Space, 두 번 탭=V(탭은 두 번째 탭을 0.25초 기다린다), 왼쪽으로 쓸기=A, 오른쪽으로 쓸기=D, 위로 쓸기=S. 페이지는 2초마다 `/state`로 버튼 상태를 맞춘다. 주소의 토큰(UserDefaults `remoteToken`)이 있어야 조작된다. 켜기 상태는 `remoteEnabled`.
 - 언어: 맥 앱은 시스템(또는 앱별) 언어가 한국어면 한국어, 아니면 영어로 나온다. 문자열은 `tr("한국어", "English")`로 나란히 쓴다([Localization.swift](Sources/CutRepeater/Localization.swift)). 아이폰 페이지는 아이폰 언어(`navigator.language`)를 따른다.
 - B로 문장을 북마크한다. 북마크한 문장은 타임라인에 녹색으로 칠하고 번호도 녹색이다. 구분선을 추가하면 두 문장이 북마크를 물려받고, 지워서 합치면 둘 중 하나라도 북마크였으면 남는다. 다시 나누면 X 표시와 같은 규칙으로 옮긴다. `.cutrepeater.json`의 `bookmarked`에 저장한다.
@@ -34,9 +35,9 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - 문장 분리 점검(GUI 없이): `.build/debug/CutRepeater --selftest <파일 | YouTube URL·ID> [--params 무음기준dB,최소쉼,최소문장,최대문장] [--no-srt] [--whisper]`
   - YouTube면 자막 출처, 단어 수, 앞부분 문장을 출력한다. `--whisper`는 YouTube 자막 대신 Whisper 받아쓰기를 쓴다(캐시가 있으면 캐시).
 - YouTube 의존성: `yt-dlp`(+ JS 런타임 deno), faster-whisper가 설치된 python3. 앱이 Homebrew·conda·`~/.local/bin`과 PATH에서 찾는다. `CUTREPEATER_YTDLP`, `CUTREPEATER_PYTHON`으로 경로를 지정할 수 있다.
-- YouTube 영상별 데이터(구분선 `project.cutrepeater.json`, 받은 자막 json3, `whisper.small.json`)는 `~/Library/Application Support/CutRepeater/YouTube/<영상 ID>/`에 둔다. 스트림 URL은 만료되므로 저장하지 않는다.
+- YouTube 영상별 데이터(구분선 `project.cutrepeater.json`, 받은 자막 json3, `whisper.small.json`)는 `~/Library/Application Support/CutRepeater/YouTube/<영상 ID>/`에, 팟캐스트는 `…/Podcasts/<에피소드 ID>/`에 둔다(`MediaSource.dataDir`). 스트림 URL은 만료되므로 저장하지 않는다.
 - googlevideo는 끝이 열린 요청을 재생 속도 정도로 느리게 보낸다. ffmpeg로 스트림을 읽을 때는 `-request_size`로 범위를 나눠 요청한다(`MediaService.httpInputArgs`).
-- 파일을 연 채로 실행: `CUTREPEATER_OPEN=<파일 | YouTube URL> ./CutRepeater.app/Contents/MacOS/CutRepeater`
+- 파일을 연 채로 실행: `CUTREPEATER_OPEN=<파일 | YouTube·팟캐스트 URL> ./CutRepeater.app/Contents/MacOS/CutRepeater`
   - `CUTREPEATER_REPEAT=1`: 반복 모드로 연다
   - `CUTREPEATER_PLAY=<n>`: 로딩이 끝나면 n번째 문장을 재생한다
   - `CUTREPEATER_NAV=1,-1`: 그다음 1초 간격으로 ↓, ↑ 이동을 하고 도착한 문장 번호를 출력한다
@@ -44,7 +45,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
   - `CUTREPEATER_REMOTE=1`: 아이폰 리모컨 서버를 켠다. `CUTREPEATER_REMOTE_PORT`로 포트를 바꿀 수 있다(실행 중인 앱과 함께 시험할 때). 확인: `curl -X POST "localhost:8765/cmd/next?t=$(defaults read local.cutrepeater remoteToken)"`(play / prev / next / replay / mode / subs), 상태: `GET /state?t=…`
   - `CUTREPEATER_ZOOM=3`: 타임라인 확대 단계(1~4)
   - `CUTREPEATER_SCROLLTEST=1`: 타임라인을 첫 줄부터 끝 줄까지 한 줄씩 스크롤하고 걸린 시간(ms/줄)을 출력한 뒤 종료한다(성능 측정)
-- 파형 분석(`Envelope`)은 `~/Library/Caches/CutRepeater/Envelopes/`에 캐시한다([EnvelopeCache.swift](Sources/CutRepeater/EnvelopeCache.swift)). 키는 YouTube면 `yt-<영상 ID>`, 파일이면 경로·크기·수정 시각의 SHA-256이다. 1 GB를 넘으면 오래 안 쓴 것부터 지운다. 분석 방식(샘플레이트·hop·스케일)을 바꾸면 `EnvelopeCache.version`을 올린다. `CUTREPEATER_NO_ENVELOPE_CACHE=1`로 끄고, `--selftest <…> --cache-check`로 캐시와 새 분석이 같은지 확인한다. 파일 메뉴 "파형 캐시 지우기"로 비운다.
+- 파형 분석(`Envelope`)은 `~/Library/Caches/CutRepeater/Envelopes/`에 캐시한다([EnvelopeCache.swift](Sources/CutRepeater/EnvelopeCache.swift)). 키는 YouTube면 `yt-<영상 ID>`, 팟캐스트면 `pod-<에피소드 ID>`, 파일이면 경로·크기·수정 시각의 SHA-256이다. 1 GB를 넘으면 오래 안 쓴 것부터 지운다. 분석 방식(샘플레이트·hop·스케일)을 바꾸면 `EnvelopeCache.version`을 올린다. `CUTREPEATER_NO_ENVELOPE_CACHE=1`로 끄고, `--selftest <…> --cache-check`로 캐시와 새 분석이 같은지 확인한다. 파일 메뉴 "파형 캐시 지우기"로 비운다.
 - 문장 분리 기본값은 `SplitParams`([SentenceSplitter.swift](Sources/CutRepeater/SentenceSplitter.swift))에 있다.
 - 구분선은 미디어 옆 `<파일 이름>.cutrepeater.json`에 저장된다(YouTube는 위 영상 폴더, 위치는 `MediaSource.sidecarURL`, [SidecarStore.swift](Sources/CutRepeater/SidecarStore.swift)).
 - macOS 27 SDK의 `@State`는 Xcode 전용 매크로라서 CLT에서 빌드되지 않는다. 대신 `@ViewState`(typealias)를 쓴다.

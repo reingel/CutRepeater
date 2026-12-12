@@ -2,14 +2,14 @@
 
 # CutRepeater
 
-영상(.mp4)이나 음성(.mp3) 파일, 또는 YouTube 영상을 쉼(무음)과 자막 기준으로 문장 단위로 나누고, 한 문장씩 반복해 들으며 어학 학습하는 macOS 앱이다. YouTube 영상은 내려받지 않고 바로 재생한다.
+영상(.mp4)이나 음성(.mp3) 파일, YouTube 영상, Apple Podcasts 에피소드를 쉼(무음)과 자막 기준으로 문장 단위로 나누고, 한 문장씩 반복해 들으며 어학 학습하는 macOS 앱이다. YouTube 영상은 내려받지 않고 바로 재생하고, 팟캐스트 에피소드는 한 번 내려받아 보관한다.
 
 ## 요구 사항
 
 - macOS 15 이상
 - [Homebrew](https://brew.sh) `ffmpeg` (`ffprobe` 포함): `brew install ffmpeg`
-- YouTube: `yt-dlp`와 JS 런타임 `deno` (`brew install yt-dlp deno`)
-- YouTube 받아쓰기(선택): faster-whisper가 설치된 python3 (`pip install faster-whisper`). 앱이 conda·Homebrew·PATH에서 찾고, `CUTREPEATER_PYTHON`으로 지정할 수도 있다.
+- YouTube·팟캐스트: `yt-dlp`와 JS 런타임 `deno` (`brew install yt-dlp deno`)
+- YouTube·팟캐스트 받아쓰기(선택): faster-whisper가 설치된 python3 (`pip install faster-whisper`). 앱이 conda·Homebrew·PATH에서 찾고, `CUTREPEATER_PYTHON`으로 지정할 수도 있다.
 - 빌드: Xcode Command Line Tools (Xcode는 필요 없다)
 
 ## 빌드와 실행
@@ -25,8 +25,8 @@ open CutRepeater.app
    - 음성을 분석해 쉼에서 문장 구분선(빨간 선)을 긋는다.
    - 영상이면 위에 화면이, 아래 타임라인에 스틸 사진과 파형이 나온다.
    - 음성이면 위에 현재 문장의 파형이 크게 나오고, 아래 타임라인에 파형이 나온다.
-   - **YouTube** (⌘U): 영상 링크나 ID를 붙여넣어 연다. 브라우저의 링크를 창에 끌어다 놓아도 된다.
-   - 파일 메뉴의 **최근 항목 열기**에 최근에 연 파일과 YouTube 영상이 15개까지 나온다. 아무것도 열지 않은 첫 화면에도 나온다.
+   - **링크** (⌘U): YouTube 영상 링크·ID나 Apple Podcasts 링크를 붙여넣어 연다. 브라우저의 링크를 창에 끌어다 놓아도 된다. 팟캐스트 프로그램 링크(에피소드가 없는 주소)를 넣으면 최근 에피소드 목록에서 고른다.
+   - 파일 메뉴의 **최근 항목 열기**에 최근에 연 파일, YouTube 영상, 팟캐스트가 15개까지 나온다. 아무것도 열지 않은 첫 화면에도 나온다.
 2. 구분선이 마음에 들지 않으면 고친다.
    - 왼쪽 **문장 나누기** 슬라이더를 조정하면 다시 나뉜다.
    - 구분선을 드래그하거나 키보드로 직접 고칠 수도 있다.
@@ -57,6 +57,13 @@ open CutRepeater.app
 - 구분선·설정·위치, 받은 자막, 받아쓰기 결과는 `~/Library/Application Support/CutRepeater/YouTube/<영상 ID>/`에 저장된다.
 - 열리지 않으면 `yt-dlp -U`(또는 `brew upgrade yt-dlp`)로 yt-dlp를 업데이트한다.
 
+### 팟캐스트 (Apple Podcasts)
+
+- 에피소드 링크(`podcasts.apple.com/…/id<프로그램>?i=<에피소드>`)를 열면 yt-dlp로 오디오 주소를 얻어 **한 번 내려받는다**. 팟캐스트 서버는 요청마다 광고를 다르게 끼워 넣어 길이가 달라지므로, 스트리밍하면 재생·파형·받아쓰기·저장한 구분선이 서로 어긋난다.
+- 프로그램 링크(`…/id<프로그램>`)는 iTunes 검색 API로 최근 에피소드 200개를 보여 준다.
+- 자막이 없으므로 처음 열 때 faster-whisper(small)가 자동으로 받아쓴다. 그동안은 쉼으로 나눈 문장으로 학습할 수 있다.
+- 오디오(`audio.<확장자>`), 에피소드 정보, 구분선·설정·위치, 받아쓰기 결과는 `~/Library/Application Support/CutRepeater/Podcasts/<에피소드 ID>/`에 저장된다. 다 들은 에피소드는 이 폴더를 지우면 된다.
+
 **미재생 표시(X)**: 이미 아는 문장 등을 X로 표시해 둔다.
 - 반복 재생에서 ↑/↓, A/D로 이동할 때 X 문장을 건너뛴다.
 - 연속 재생에서는 X 문장도 그대로 재생한다.
@@ -69,7 +76,7 @@ open CutRepeater.app
 
 | 분류 | 키 | 동작 |
 |---|---|---|
-| 파일 | ⌘O / ⌘U / ⌘K | 열기 / YouTube 열기 / 문장 다시 나누기 |
+| 파일 | ⌘O / ⌘U / ⌘K | 열기 / 링크(YouTube·팟캐스트) 열기 / 문장 다시 나누기 |
 | 재생 | Space | 재생 / 정지 |
 | | M, 1 / 2 | 연속 ↔ 반복 전환, 연속 / 반복 |
 | | 0 | 처음으로 가서 재생 |
@@ -102,7 +109,7 @@ open CutRepeater.app
   - "최소 문장"보다 짧은 문장은 이웃 문장과 합친다. 이때 두 경계 가운데 쉼이 더 짧은 쪽을 없앤다.
   - "최대 문장"보다 긴 문장은 그 안에서 가장 긴 쉼(0.12초 이상)을 찾아 한 번 더 나눈다.
 - 파형은 8 kHz 샘플로 그린다. 한 픽셀에 샘플이 여럿이면 그 최솟값~최댓값을 막대로, 확대해서 샘플이 픽셀보다 드물면 샘플을 잇는 선으로 그린다.
-- 파형 분석 결과는 `~/Library/Caches/CutRepeater/Envelopes/`에 캐시해 두고, 같은 파일이나 YouTube 영상을 다시 열 때 그대로 쓴다(1 GB를 넘으면 오래된 것부터 지운다). 파일 메뉴의 "파형 캐시 지우기"로 비울 수 있다.
+- 파형 분석 결과는 `~/Library/Caches/CutRepeater/Envelopes/`에 캐시해 두고, 같은 파일, YouTube 영상, 팟캐스트를 다시 열 때 그대로 쓴다(1 GB를 넘으면 오래된 것부터 지운다). 파일 메뉴의 "파형 캐시 지우기"로 비울 수 있다.
 - 재생은 AVPlayer로 한다. 반복 모드에서는 다음 구분선에 boundary time observer를 걸어 정확한 시점에 멈춘다.
 
 ## 개발
@@ -114,7 +121,8 @@ swift build
 .build/debug/CutRepeater --selftest <파일> --no-srt                   # 옆의 .srt를 쓰지 않고
 .build/debug/CutRepeater --selftest <YouTube URL·ID>               # 자막 출처, 문장, 구분선 출력
 .build/debug/CutRepeater --selftest <YouTube URL·ID> --whisper     # Whisper 받아쓰기로
-CUTREPEATER_OPEN=<파일 | YouTube URL> ./CutRepeater.app/Contents/MacOS/CutRepeater
+.build/debug/CutRepeater --selftest <Apple Podcasts 에피소드 링크> [--whisper]
+CUTREPEATER_OPEN=<파일 | YouTube·팟캐스트 URL> ./CutRepeater.app/Contents/MacOS/CutRepeater
 swift scripts/make_icon.swift                                  # 앱 아이콘 다시 그리기
 ```
 
@@ -128,8 +136,9 @@ swift scripts/make_icon.swift                                  # 앱 아이콘 �
 | `Sources/CutRepeater/TimelineView.swift` | 멀티라인 타임라인, 구분선·커서 편집 |
 | `Sources/CutRepeater/WaveformStrip.swift` | 파형 그리기 |
 | `Sources/CutRepeater/Subtitles.swift` | .srt 읽기, 재생 위치의 자막 찾기 |
-| `Sources/CutRepeater/MediaSource.swift` | 파일 / YouTube 소스, 저장 위치 |
+| `Sources/CutRepeater/MediaSource.swift` | 파일 / YouTube / 팟캐스트 소스, 저장 위치 |
 | `Sources/CutRepeater/YouTubeService.swift` | yt-dlp 해석, 재생 아이템, storyboard, 자막 받기 |
+| `Sources/CutRepeater/PodcastService.swift` | 팟캐스트 에피소드 해석·내려받기, 에피소드 목록 |
 | `Sources/CutRepeater/SentenceSegmenter.swift` | 자막 단어를 문장 단위로 다시 묶기 |
 | `Sources/CutRepeater/WhisperService.swift` | faster-whisper 백그라운드 받아쓰기 |
 | `Sources/CutRepeater/RecentStore.swift` | 최근 항목 |

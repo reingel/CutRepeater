@@ -37,7 +37,7 @@ struct CutRepeaterApp: App {
             CommandGroup(replacing: .newItem) {
                 Button(tr("열기…", "Open…")) { model.chooseFile() }
                     .keyboardShortcut("o")
-                Button(tr("YouTube 열기…", "Open YouTube…")) { model.showYouTubePrompt = true }
+                Button(tr("링크 열기 (YouTube·팟캐스트)…", "Open Link (YouTube, Podcast)…")) { model.showLinkPrompt = true }
                     .keyboardShortcut("u")
                 RecentMenu(model: model)
                 Divider()
@@ -49,7 +49,7 @@ struct CutRepeaterApp: App {
     }
 }
 
-/// File ▸ 최근 항목 열기: files and YouTube videos, newest first.
+/// File ▸ 최근 항목 열기: files, YouTube videos and podcast episodes, newest first.
 private struct RecentMenu: View {
     let model: ProjectModel
     private let recent = RecentStore.shared
@@ -62,7 +62,7 @@ private struct RecentMenu: View {
                 } label: {
                     // Missing files stay listed (dimmed text); choosing one removes it.
                     Label(item.mediaSource?.isMissing == true ? tr("\(item.title) (없음)", "\(item.title) (missing)") : item.title,
-                          systemImage: item.isYouTube ? "play.rectangle" : "doc")
+                          systemImage: item.systemImage)
                 }
             }
             if !recent.items.isEmpty {

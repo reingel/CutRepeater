@@ -1,9 +1,10 @@
 import Foundation
 
-/// Headless check of the analysis pipeline: `CutRepeater --selftest <media file | YouTube URL>`.
+/// Headless check of the analysis pipeline: `CutRepeater --selftest <media file | YouTube URL | Apple Podcasts episode link>`.
 /// Probes the media, measures the audio and prints the sentence boundaries found.
 /// For YouTube it also prints where the subtitles came from and the first sentences;
-/// `--whisper` transcribes with faster-whisper (waiting for it) instead of using YouTube's captions.
+/// `--whisper` transcribes with faster-whisper (waiting for it) instead of using YouTube's captions;
+/// a podcast is split by pauses only unless `--whisper` is given.
 /// `--cache-check` compares the fresh analysis with the app's cached one (`EnvelopeCache`).
 enum SelfTest {
     static var input: MediaSource? {
@@ -47,6 +48,19 @@ enum SelfTest {
                 guard let audio = video.analysisAudioURL else { throw YouTubeError.unavailable("no audio stream") }
                 env = try await MediaService.audioEnvelope(input: audio.absoluteString, headers: video.headers,
                                                            duration: video.duration) { _ in }
+            case .podcast(let show, let episode):
+                let local = try await PodcastService.prepare(showID: show, episodeID: episode) { phase, p in
+                    if let p, Int(p * 100) % 25 == 0 { print("  \(phase) \(Int(p * 100))%"); fflush(stdout) }
+                }
+                info = try await MediaService.probe(local.audioURL)
+                print("podcast:", local.show, "|", local.title, "|", String(format: "%.1fs", info.duration),
+                      "|", local.audioURL.lastPathComponent)
+                if args.contains("--whisper") {
+                    let (words, tag) = try await whisperWords(dir: MediaSource.podcastDir(episode), audio: local.audioURL,
+                                                              headers: [:], duration: info.duration, language: nil)
+                    subtitles = printSentences(words, tag: tag, params: params, language: nil)
+                }
+                env = try await MediaService.audioEnvelope(local.audioURL, duration: info.duration) { _ in }
             }
             print(String(format: "envelope: %d hops in %.2fs", env.count, Date().timeIntervalSince(start)))
             if args.contains("--cache-check") { cacheCheck(env, input: input, params: params, duration: info.duration) }
@@ -96,22 +110,32 @@ enum SelfTest {
         let language = choice?.language ?? video.language.map(YouTubeService.baseLanguage)
         var words: [TimedWord] = []
         var tag = "none"
-        if CommandLine.arguments.contains("--whisper"), let cached = WhisperService.cached(video.id) {
-            words = cached
-            tag = WhisperService.sourceTag + " (cached)"
-        } else if CommandLine.arguments.contains("--whisper") {
+        if CommandLine.arguments.contains("--whisper") {
             guard let audio = video.analysisAudioURL else { return nil }
-            let t0 = Date()
-            words = try await WhisperService.transcribe(
-                id: video.id, audioURL: audio, headers: video.headers, duration: video.duration, language: language
-            ) { phase, p in
-                if let p, Int(p * 100) % 10 == 0 { print("  \(phase) \(Int(p * 100))%"); fflush(stdout) }
-            }
-            tag = WhisperService.sourceTag + String(format: " (%.0fs)", Date().timeIntervalSince(t0))
+            (words, tag) = try await whisperWords(dir: MediaSource.youtubeDir(video.id), audio: audio,
+                                                  headers: video.headers, duration: video.duration, language: language)
         } else if let choice {
             words = SentenceSegmenter.parseJSON3(try await YouTubeService.captionData(video, choice))
             tag = choice.sourceTag
         }
+        return printSentences(words, tag: tag, params: params, language: language)
+    }
+
+    /// An earlier Whisper transcript in `dir`, or a new one (waiting for it).
+    private static func whisperWords(dir: URL, audio: URL, headers: [String: String], duration: Double,
+                                     language: String?) async throws -> ([TimedWord], String) {
+        if let cached = WhisperService.cached(dir) { return (cached, WhisperService.sourceTag + " (cached)") }
+        let t0 = Date()
+        let words = try await WhisperService.transcribe(
+            dir: dir, audioURL: audio, headers: headers, duration: duration, language: language
+        ) { phase, p in
+            if let p, Int(p * 100) % 10 == 0 { print("  \(phase) \(Int(p * 100))%"); fflush(stdout) }
+        }
+        return (words, WhisperService.sourceTag + String(format: " (%.0fs)", Date().timeIntervalSince(t0)))
+    }
+
+    private static func printSentences(_ words: [TimedWord], tag: String, params: SplitParams,
+                                       language: String?) -> Subtitles? {
         print("captions: \(tag), \(words.count) words, needsWhisper \(SentenceSegmenter.needsWhisper(words))")
         let cues = SentenceSegmenter.sentences(words, params: params, language: language)
         for cue in cues.prefix(12) {
