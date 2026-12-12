@@ -353,7 +353,7 @@ final class ProjectModel {
     private func loadYouTubeSubtitles(_ video: YouTubeVideo, preferred: String?) async -> Bool {
         let choice = YouTubeService.chooseCaptions(video)
         captionLanguage = choice?.language ?? video.language.map(YouTubeService.baseLanguage)
-        let whisper = WhisperService.cached(video.id)
+        let whisper = WhisperService.cached(MediaSource.youtubeDir(video.id))
 
         var words: [TimedWord] = []
         var tag: String?
@@ -395,7 +395,7 @@ final class ProjectModel {
     func startWhisper() {
         guard let video = youtube, let audio = video.analysisAudioURL, whisperTask == nil else { return }
         let source = MediaSource.youtube(id: video.id)
-        if let cached = WhisperService.cached(video.id) {
+        if let cached = WhisperService.cached(MediaSource.youtubeDir(video.id)) {
             applyWhisper(cached)
             return
         }
@@ -412,7 +412,7 @@ final class ProjectModel {
         whisperTask = Task { [weak self] in
             do {
                 let words = try await WhisperService.transcribe(
-                    id: video.id, audioURL: audio, headers: video.headers, duration: video.duration,
+                    dir: MediaSource.youtubeDir(video.id), audioURL: audio, headers: video.headers, duration: video.duration,
                     language: language, onProgress: report)
                 guard let self, !Task.isCancelled, self.source == source else { return }
                 self.finishWhisper()

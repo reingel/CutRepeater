@@ -14,20 +14,21 @@ enum WhisperError: LocalizedError {
 
 /// Transcribes a YouTube video's audio with faster-whisper (Python), for word timings with
 /// punctuation when YouTube has no captions or only unpunctuated automatic ones.
-/// The audio is decoded to a temporary WAV in the video's folder and deleted afterwards.
+/// The audio is decoded to a temporary WAV in the given folder and deleted afterwards; the words
+/// are kept there as `whisper.<model>.json`.
 enum WhisperService {
     static let model = "small"
 
     /// "whisper:small", stored in the sidecar.
     static var sourceTag: String { "whisper:" + model }
 
-    static func outputURL(_ id: String) -> URL {
-        MediaSource.youtubeDir(id).appendingPathComponent("whisper.\(model).json")
+    static func outputURL(_ dir: URL) -> URL {
+        dir.appendingPathComponent("whisper.\(model).json")
     }
 
-    /// Words from an earlier transcription, if there is one.
-    static func cached(_ id: String) -> [TimedWord]? {
-        guard let data = try? Data(contentsOf: outputURL(id)) else { return nil }
+    /// Words from an earlier transcription in `dir`, if there is one.
+    static func cached(_ dir: URL) -> [TimedWord]? {
+        guard let data = try? Data(contentsOf: outputURL(dir)) else { return nil }
         let words = SentenceSegmenter.parseWhisper(data)
         return words.isEmpty ? nil : words
     }
@@ -64,12 +65,12 @@ os.replace(tmp, out)
         return nil
     }
 
-    /// Transcribes `audioURL`, reporting progress (0...1) and the phase ("decoding" / "transcribing").
-    static func transcribe(id: String, audioURL: URL, headers: [String: String], duration: Double,
+    /// Transcribes `audioURL` into `dir`, reporting progress (0...1) and the phase ("decoding" /
+    /// "transcribing"). A nil `language` lets Whisper detect it.
+    static func transcribe(dir: URL, audioURL: URL, headers: [String: String], duration: Double,
                            language: String?,
                            onProgress: @escaping @Sendable (String, Double?) -> Void) async throws -> [TimedWord] {
         guard let python = await findPython() else { throw WhisperError.pythonNotFound }
-        let dir = MediaSource.youtubeDir(id)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let wav = dir.appendingPathComponent("whisper-audio.tmp.wav")
         let scriptURL = dir.appendingPathComponent("whisper-run.tmp.py")
@@ -81,7 +82,7 @@ os.replace(tmp, out)
         onProgress(tr("오디오 준비", "Preparing audio"), nil)
         _ = try await FFmpeg.runWithProgress(
             MediaService.httpInputArgs(headers) +
-            ["-v", "error", "-y", "-i", audioURL.absoluteString, "-vn", "-ac", "1", "-ar", "16000", wav.path]
+            ["-v", "error", "-y", "-i", audioURL.isFileURL ? audioURL.path : audioURL.absoluteString, "-vn", "-ac", "1", "-ar", "16000", wav.path]
         ) { t in
             if duration > 0 { onProgress(tr("오디오 준비", "Preparing audio"), min(1, t / duration)) }
         }
@@ -90,13 +91,13 @@ os.replace(tmp, out)
         onProgress(tr("받아쓰기", "Transcribing"), 0)
         // nice: transcription runs in the background while the user keeps studying.
         _ = try await FFmpeg.run("/usr/bin/nice", ["-n", "10", python, scriptURL.path, wav.path,
-                                                   outputURL(id).path, model, language ?? ""],
+                                                   outputURL(dir).path, model, language ?? ""],
                                  onStdoutLine: { line in
                                      if line.hasPrefix("P "), let t = Double(line.dropFirst(2)), duration > 0 {
                                          onProgress(tr("받아쓰기", "Transcribing"), min(1, t / duration))
                                      }
                                  })
-        guard let words = cached(id) else {
+        guard let words = cached(dir) else {
             throw FFmpegError.failed(tool: "faster-whisper", status: 0, message: tr("받아쓴 단어가 없습니다.", "The transcript has no words."))
         }
         return words
