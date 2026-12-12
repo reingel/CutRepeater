@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Recently opened files and YouTube videos (newest first), kept in UserDefaults `recentMedia`.
+/// Recently opened files, YouTube videos and podcast episodes (newest first), kept in UserDefaults `recentMedia`.
 @Observable
 @MainActor
 final class RecentStore {
@@ -13,6 +13,14 @@ final class RecentStore {
         var id: String { source }
         var mediaSource: MediaSource? { MediaSource(string: source) }
         var isYouTube: Bool { mediaSource?.youtubeID != nil }
+        /// Menu / list icon: file, YouTube video or podcast episode.
+        var systemImage: String {
+            switch mediaSource {
+            case .youtube?: "play.rectangle"
+            case .podcast?: "mic"
+            default: "doc"
+            }
+        }
     }
 
     static let shared = RecentStore()

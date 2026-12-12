@@ -12,10 +12,10 @@ enum WhisperError: LocalizedError {
     }
 }
 
-/// Transcribes a YouTube video's audio with faster-whisper (Python), for word timings with
-/// punctuation when YouTube has no captions or only unpunctuated automatic ones.
-/// The audio is decoded to a temporary WAV in the given folder and deleted afterwards; the words
-/// are kept there as `whisper.<model>.json`.
+/// Transcribes a streamed source's audio with faster-whisper (Python), for word timings with
+/// punctuation: YouTube videos without captions (or with only unpunctuated automatic ones), and
+/// podcasts. The audio is decoded to a temporary WAV in the source's folder (`MediaSource.dataDir`)
+/// and deleted afterwards; the words are kept there as `whisper.<model>.json`.
 enum WhisperService {
     static let model = "small"
 

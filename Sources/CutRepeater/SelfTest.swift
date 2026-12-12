@@ -1,9 +1,10 @@
 import Foundation
 
-/// Headless check of the analysis pipeline: `CutRepeater --selftest <media file | YouTube URL>`.
+/// Headless check of the analysis pipeline: `CutRepeater --selftest <media file | YouTube URL | Apple Podcasts episode link>`.
 /// Probes the media, measures the audio and prints the sentence boundaries found.
 /// For YouTube it also prints where the subtitles came from and the first sentences;
-/// `--whisper` transcribes with faster-whisper (waiting for it) instead of using YouTube's captions.
+/// `--whisper` transcribes with faster-whisper (waiting for it) instead of using YouTube's captions;
+/// a podcast is split by pauses only unless `--whisper` is given.
 /// `--cache-check` compares the fresh analysis with the app's cached one (`EnvelopeCache`).
 enum SelfTest {
     static var input: MediaSource? {
@@ -47,6 +48,19 @@ enum SelfTest {
                 guard let audio = video.analysisAudioURL else { throw YouTubeError.unavailable("no audio stream") }
                 env = try await MediaService.audioEnvelope(input: audio.absoluteString, headers: video.headers,
                                                            duration: video.duration) { _ in }
+            case .podcast(let show, let episode):
+                let local = try await PodcastService.prepare(showID: show, episodeID: episode) { phase, p in
+                    if let p, Int(p * 100) % 25 == 0 { print("  \(phase) \(Int(p * 100))%"); fflush(stdout) }
+                }
+                info = try await MediaService.probe(local.audioURL)
+                print("podcast:", local.show, "|", local.title, "|", String(format: "%.1fs", info.duration),
+                      "|", local.audioURL.lastPathComponent)
+                if args.contains("--whisper") {
+                    let (words, tag) = try await whisperWords(dir: MediaSource.podcastDir(episode), audio: local.audioURL,
+                                                              headers: [:], duration: info.duration, language: nil)
+                    subtitles = printSentences(words, tag: tag, params: params, language: nil)
+                }
+                env = try await MediaService.audioEnvelope(local.audioURL, duration: info.duration) { _ in }
             }
             print(String(format: "envelope: %d hops in %.2fs", env.count, Date().timeIntervalSince(start)))
             if args.contains("--cache-check") { cacheCheck(env, input: input, params: params, duration: info.duration) }

@@ -72,9 +72,8 @@ struct ContentView: View {
             model.flushSave()
         }
         .dropDestination(for: URL.self) { urls, _ in
-            // A YouTube link dragged from the browser, or a media file.
-            if let id = urls.lazy.compactMap({ MediaSource.youtubeID(in: $0.absoluteString) }).first {
-                model.open(.youtube(id: id))
+            // A YouTube or Apple Podcasts link dragged from the browser, or a media file.
+            if urls.contains(where: { !$0.isFileURL && model.openLink($0.absoluteString) }) {
                 return true
             }
             guard let url = urls.first(where: {
@@ -83,12 +82,21 @@ struct ContentView: View {
             model.open(url)
             return true
         }
-        .sheet(isPresented: $model.showYouTubePrompt) {
-            YouTubeOpenSheet { id in
-                model.showYouTubePrompt = false
-                model.open(.youtube(id: id))
+        .sheet(isPresented: $model.showLinkPrompt) {
+            LinkOpenSheet { text in
+                model.showLinkPrompt = false
+                model.openLink(text)
             } onCancel: {
-                model.showYouTubePrompt = false
+                model.showLinkPrompt = false
+            }
+        }
+        .sheet(item: Binding(get: { model.podcastShowID.map(PodcastShow.init) },
+                             set: { model.podcastShowID = $0?.id })) { show in
+            PodcastEpisodeSheet(showID: show.id) { episode in
+                model.podcastShowID = nil
+                model.open(episode.source)
+            } onCancel: {
+                model.podcastShowID = nil
             }
         }
         .sheet(isPresented: $remote.showSheet) {
@@ -112,7 +120,7 @@ struct ContentView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "waveform").font(.system(size: 48))
                         Text(tr("Open 버튼(⌘O)으로 영상(.mp4) 또는 음성(.mp3) 파일을 열거나 창에 끌어다 놓으세요", "Open a video (.mp4) or audio (.mp3) file with the Open button (⌘O), or drop it on the window"))
-                        Text(tr("YouTube 링크는 YouTube 버튼(⌘U)으로 엽니다 (내려받지 않고 바로 재생)", "Open YouTube links with the YouTube button (⌘U); they play right away without downloading"))
+                        Text(tr("YouTube·Apple 팟캐스트 링크는 Link 버튼(⌘U)으로 엽니다", "Open YouTube and Apple Podcasts links with the Link button (⌘U)"))
                         Text(tr("쉼(무음)을 찾아 문장 단위로 나누고, 반복 재생으로 한 문장씩 들을 수 있습니다", "Pauses split the audio into sentences, and repeat mode plays one sentence at a time"))
                             .font(.callout)
                         if !recent.items.isEmpty {
@@ -162,9 +170,9 @@ struct ContentView: View {
                     model.chooseFile()
                 }
 
-                PanelButton(title: "YouTube", subtitle: tr("링크로 바로 재생", "Play from a link"), systemImage: "play.rectangle",
+                PanelButton(title: "Link", subtitle: tr("YouTube·팟캐스트 열기", "YouTube or podcast"), systemImage: "link",
                             shortcut: "⌘U") {
-                    model.showYouTubePrompt = true
+                    model.showLinkPrompt = true
                 }
 
                 PanelButton(title: "Split", subtitle: tr("문장 단위로 다시 나누기", "Split into sentences again"), systemImage: "scissors",
@@ -216,8 +224,8 @@ struct ContentView: View {
             }
             .disabled(model.envelope == nil)
 
-            if model.isYouTube && model.info != nil {
-                youTubeSubtitlePanel
+            if model.isOnline && model.info != nil {
+                onlineSubtitlePanel
             }
 
             Divider()
@@ -253,8 +261,8 @@ struct ContentView: View {
         .background(.background.secondary)
     }
 
-    /// Where the YouTube subtitles came from, and Whisper transcription.
-    private var youTubeSubtitlePanel: some View {
+    /// Where the subtitles of a YouTube video or podcast came from, and Whisper transcription.
+    private var onlineSubtitlePanel: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(tr("자막", "Subtitles")).font(.callout.weight(.medium))
             Text(model.subtitleSourceLabel ?? tr("자막 없음", "No subtitles"))
@@ -298,7 +306,7 @@ struct ContentView: View {
     private static let helpSections: [(title: String, items: [(String, String)])] = [
         (tr("파일", "File"), [
             ("⌘O", tr("열기 (끌어다 놓기도 가능)", "Open (or drag and drop)")),
-            ("⌘U", tr("YouTube 링크 열기 (내려받지 않고 재생)", "Open a YouTube link (plays without downloading)")),
+            ("⌘U", tr("YouTube·Apple 팟캐스트 링크 열기", "Open a YouTube or Apple Podcasts link")),
             (tr("파일 메뉴", "File menu"), tr("최근 항목 열기", "Open Recent")),
             ("⌘K", tr("문장 다시 나누기 (Split)", "Split into sentences again")),
         ]),
@@ -776,7 +784,7 @@ private struct RecentList: View {
                     open(item)
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: item.isYouTube ? "play.rectangle" : "doc")
+                        Image(systemName: item.systemImage)
                             .frame(width: 18)
                         Text(item.title).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 12)
@@ -797,45 +805,126 @@ private struct RecentList: View {
     }
 }
 
-/// Asks for a YouTube link (or video ID); filled in from the clipboard when it holds one.
-struct YouTubeOpenSheet: View {
+/// Asks for a YouTube link (or video ID) or an Apple Podcasts link; filled in from the clipboard
+/// when it holds one.
+struct LinkOpenSheet: View {
     let onOpen: (String) -> Void
     let onCancel: () -> Void
     @ViewState private var text = ""
     @FocusState private var focused: Bool
 
-    private var videoID: String? { MediaSource.youtubeID(in: text) }
+    private static func isLink(_ s: String) -> Bool {
+        MediaSource.podcastIDs(in: s) != nil || MediaSource.youtubeID(in: s) != nil
+    }
+    private var valid: Bool { Self.isLink(text) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(tr("YouTube 열기", "Open YouTube")).font(.headline)
-            Text(tr("영상 링크나 ID를 붙여넣으세요. 내려받지 않고 바로 재생하며, 자막이 있으면 문장 단위로 정리합니다.", "Paste a video link or ID. It plays without downloading, and its subtitles, if any, are regrouped into sentences."))
+            Text(tr("링크 열기", "Open Link")).font(.headline)
+            Text(tr("YouTube 영상 링크(또는 ID)나 Apple 팟캐스트 링크를 붙여넣으세요. YouTube는 내려받지 않고 재생하고, 팟캐스트 에피소드는 한 번 내려받아 둡니다. 팟캐스트 프로그램 링크면 에피소드 목록이 나옵니다.",
+                    "Paste a YouTube video link (or ID) or an Apple Podcasts link. YouTube plays without downloading; a podcast episode is downloaded once and kept. A podcast show link brings up its episodes."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField("https://www.youtube.com/watch?v=…", text: $text)
+            TextField("https://www.youtube.com/watch?v=…  ·  https://podcasts.apple.com/…", text: $text)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
-                .onSubmit { if let videoID { onOpen(videoID) } }
-            if !text.isEmpty && videoID == nil {
-                Text(tr("YouTube 링크로 보이지 않습니다.", "That doesn't look like a YouTube link.")).font(.caption).foregroundStyle(.red)
+                .onSubmit { if valid { onOpen(text) } }
+            if !text.isEmpty && !valid {
+                Text(tr("YouTube나 Apple 팟캐스트 링크로 보이지 않습니다.", "That doesn't look like a YouTube or Apple Podcasts link."))
+                    .font(.caption).foregroundStyle(.red)
             }
             HStack {
                 Spacer()
                 Button(tr("취소", "Cancel"), role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
-                Button(tr("열기", "Open")) { if let videoID { onOpen(videoID) } }
+                Button(tr("열기", "Open")) { if valid { onOpen(text) } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(videoID == nil)
+                    .disabled(!valid)
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 520)
         .onAppear {
-            if let clip = NSPasteboard.general.string(forType: .string), MediaSource.youtubeID(in: clip) != nil,
-               clip.contains("youtu") {
+            if let clip = NSPasteboard.general.string(forType: .string),
+               clip.contains("youtu") || clip.contains("podcasts.apple.com"), Self.isLink(clip) {
                 text = clip.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             focused = true
+        }
+    }
+}
+
+/// A podcast show whose episode list is open (for `.sheet(item:)`).
+struct PodcastShow: Identifiable {
+    let id: String
+}
+
+/// The latest episodes of an Apple Podcasts show (iTunes Lookup), newest first; click one to open it.
+struct PodcastEpisodeSheet: View {
+    let showID: String
+    let onOpen: (PodcastEpisode) -> Void
+    let onCancel: () -> Void
+    @ViewState private var show = ""
+    @ViewState private var episodes: [PodcastEpisode] = []
+    @ViewState private var error: String?
+    @ViewState private var filter = ""
+
+    private var shown: [PodcastEpisode] {
+        filter.isEmpty ? episodes : episodes.filter { $0.title.localizedCaseInsensitiveContains(filter) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(show.isEmpty ? tr("팟캐스트 에피소드", "Podcast Episodes") : show).font(.headline)
+            if let error {
+                Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else if episodes.isEmpty {
+                HStack { ProgressView().controlSize(.small); Text(tr("에피소드 목록을 가져오는 중…", "Getting the episodes…")) }
+                    .frame(maxWidth: .infinity, minHeight: 200)
+            } else {
+                TextField(tr("제목으로 찾기", "Filter by title"), text: $filter)
+                    .textFieldStyle(.roundedBorder)
+                List(shown) { episode in
+                    Button { onOpen(episode) } label: {
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(episode.title).lineLimit(2)
+                                if let date = episode.releaseDate {
+                                    Text(date.formatted(date: .abbreviated, time: .omitted))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if episode.duration > 0 {
+                                Text(formatTime(episode.duration).components(separatedBy: ".").first ?? "")
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, 2)
+                }
+                .frame(minHeight: 320)
+            }
+            HStack {
+                Text(tr("최근 에피소드 \(episodes.count)개", "\(episodes.count) recent episodes"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .opacity(episodes.isEmpty ? 0 : 1)
+                Spacer()
+                Button(tr("취소", "Cancel"), role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 560, height: 520)
+        .task {
+            do {
+                let result = try await PodcastService.episodes(showID: showID)
+                show = result.show
+                episodes = result.episodes
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ import Foundation
 /// Keeps decoded waveform analyses (`Envelope`) so opening the same media again skips ffmpeg —
 /// for YouTube that is the whole audio stream download.
 ///
-/// `~/Library/Caches/CutRepeater/Envelopes/`, one file per media: `yt-<id>.env`, or for a local file
+/// `~/Library/Caches/CutRepeater/Envelopes/`, one file per media: `yt-<id>.env`, `pod-<episode id>.env`, or for a local file
 /// `file-<sha256(path|size|mtime)>.env` (an edited or replaced file gets a new key). The file holds
 /// the arrays `Envelope.init(db:peak:samples:)` is built from, so a cached envelope is identical to
 /// a fresh one. Least recently used files are dropped past `limitBytes`.
@@ -26,6 +26,8 @@ enum EnvelopeCache {
         switch source {
         case .youtube(let id):
             return directory.appendingPathComponent("yt-\(id).env")
+        case .podcast(_, let episode):
+            return directory.appendingPathComponent("pod-\(episode).env")
         case .file(let url):
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                   let size = attrs[.size] as? NSNumber,

@@ -1,15 +1,19 @@
 import Foundation
 
-/// What is being studied: a local media file or a YouTube video played online.
+/// What is being studied: a local media file, or a YouTube video or Apple Podcasts episode
+/// played online.
 enum MediaSource: Hashable, Sendable {
     case file(URL)
     case youtube(id: String)
+    case podcast(showID: String, episodeID: String)
 
-    /// A file path, a file URL, or a YouTube URL / bare video ID.
+    /// A file path, a file URL, a YouTube URL / bare video ID, or an Apple Podcasts episode link.
     init?(string: String) {
         let s = string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
-        if let id = Self.youtubeID(in: s) {
+        if let ids = Self.podcastIDs(in: s), let episode = ids.episode {
+            self = .podcast(showID: ids.show, episodeID: episode)
+        } else if let id = Self.youtubeID(in: s) {
             self = .youtube(id: id)
         } else if s.hasPrefix("file://"), let url = URL(string: s) {
             self = .file(url)
@@ -34,12 +38,36 @@ enum MediaSource: Hashable, Sendable {
         return String(text[r])
     }
 
+    /// The show and (for an episode link) episode IDs in an Apple Podcasts link:
+    /// `https://podcasts.apple.com/<country>/podcast/<slug>/id<show>?i=<episode>`.
+    static func podcastIDs(in s: String) -> (show: String, episode: String?)? {
+        let text = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.contains("podcasts.apple.com"),
+              let show = text.range(of: #"/id(\d+)"#, options: .regularExpression)
+                .map({ String(text[$0].dropFirst(3)) }) else { return nil }
+        let episode = URLComponents(string: text)?.queryItems?.first(where: { $0.name == "i" })?.value
+            .flatMap { $0.allSatisfy(\.isNumber) && !$0.isEmpty ? $0 : nil }
+        return (show, episode)
+    }
+
     /// Stored in UserDefaults (last file, recent items) and turned back into a source with `init(string:)`.
     var persistString: String {
         switch self {
         case .file(let url): url.path
         case .youtube(let id): Self.watchURL(id).absoluteString
+        case .podcast(let show, let episode): "https://podcasts.apple.com/podcast/id\(show)?i=\(episode)"
         }
+    }
+
+    /// Streamed rather than read from disk (YouTube, podcasts).
+    var isOnline: Bool {
+        if case .file = self { return false }
+        return true
+    }
+
+    var isPodcast: Bool {
+        if case .podcast = self { return true }
+        return false
     }
 
     static func watchURL(_ id: String) -> URL {
@@ -69,13 +97,29 @@ enum MediaSource: Hashable, Sendable {
         return base.appendingPathComponent("CutRepeater/YouTube/\(id)", isDirectory: true)
     }
 
-    /// Where the project (cuts, marks, position) is kept: next to a file, or in the video's folder.
+    /// Per-episode folder for podcasts: project file and Whisper output.
+    /// `~/Library/Application Support/CutRepeater/Podcasts/<episode id>/`
+    static func podcastDir(_ episodeID: String) -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("CutRepeater/Podcasts/\(episodeID)", isDirectory: true)
+    }
+
+    /// The folder kept for an online source (nil for local files, whose project sits next to them).
+    var dataDir: URL? {
+        switch self {
+        case .file: nil
+        case .youtube(let id): Self.youtubeDir(id)
+        case .podcast(_, let episode): Self.podcastDir(episode)
+        }
+    }
+
+    /// Where the project (cuts, marks, position) is kept: next to a file, or in the online source's folder.
     var sidecarURL: URL {
         switch self {
         case .file(let media):
             media.deletingLastPathComponent().appendingPathComponent(media.lastPathComponent + ".cutrepeater.json")
-        case .youtube(let id):
-            Self.youtubeDir(id).appendingPathComponent("project.cutrepeater.json")
+        case .youtube, .podcast:
+            dataDir!.appendingPathComponent("project.cutrepeater.json")
         }
     }
 }

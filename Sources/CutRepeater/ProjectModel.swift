@@ -15,6 +15,8 @@ final class ProjectModel {
     private(set) var source: MediaSource?
     /// The resolved YouTube video (stream URLs, title) while one is open.
     private(set) var youtube: YouTubeVideo?
+    /// The resolved podcast episode (audio URL, title) while one is open.
+    private(set) var podcast: PodcastEpisode?
     private(set) var info: MediaInfo? { didSet { updateBounds() } }
     private(set) var envelope: Envelope?
     private(set) var frames: [TimedFrame] = []
@@ -54,8 +56,29 @@ final class ProjectModel {
     private(set) var progress: Double?
     var errorMessage: String?
     var infoMessage: String?
-    /// The "YouTube 열기" sheet (⌘U, side panel button).
-    var showYouTubePrompt = false
+    /// The "링크 열기" sheet for YouTube / Apple Podcasts links (⌘U, side panel button).
+    var showLinkPrompt = false
+    /// An Apple Podcasts show whose episode list is shown (a show link was opened).
+    var podcastShowID: String?
+
+    /// Opens a YouTube link or an Apple Podcasts episode link; a podcast show link brings up its
+    /// episode list. Returns false when the text is neither.
+    @discardableResult
+    func openLink(_ text: String) -> Bool {
+        if let ids = MediaSource.podcastIDs(in: text) {
+            if let episode = ids.episode {
+                open(.podcast(showID: ids.show, episodeID: episode))
+            } else {
+                podcastShowID = ids.show
+            }
+            return true
+        }
+        if let id = MediaSource.youtubeID(in: text) {
+            open(.youtube(id: id))
+            return true
+        }
+        return false
+    }
 
     let playback = PlaybackController()
 
@@ -152,11 +175,15 @@ final class ProjectModel {
         switch source {
         case .file(let url): url.lastPathComponent
         case .youtube(let id): youtube?.title ?? id
+        case .podcast(_, let episode): podcast?.title ?? episode
         case nil: nil
         }
     }
 
     var isYouTube: Bool { source?.youtubeID != nil }
+    var isPodcast: Bool { source?.isPodcast == true }
+    /// Streamed: YouTube or a podcast (subtitles come from YouTube or Whisper).
+    var isOnline: Bool { source?.isOnline == true }
 
     func open(_ source: MediaSource) {
         guard FFmpeg.isAvailable else {
@@ -170,6 +197,7 @@ final class ProjectModel {
         restoring = true
         self.source = nil  // nothing is saved until the new media is set up
         youtube = nil
+        podcast = nil
         info = nil
         envelope = nil
         frames = []
@@ -187,6 +215,7 @@ final class ProjectModel {
         switch source {
         case .file(let url): openFile(url)
         case .youtube(let id): openYouTube(id)
+        case .podcast(let show, let episode): openPodcast(show: show, episode: episode)
         }
     }
 
@@ -278,6 +307,46 @@ final class ProjectModel {
         let bytes = EnvelopeCache.clear()
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         infoMessage = tr("파형 캐시를 지웠습니다 (\(size)).", "Cleared the waveform cache (\(size)).")
+    }
+
+    /// Opens an Apple Podcasts episode from its local copy, downloading it the first time
+    /// (see `PodcastService` for why podcasts are not streamed).
+    private func openPodcast(show: String, episode: String) {
+        let source = MediaSource.podcast(showID: show, episodeID: episode)
+        runMain(tr("팟캐스트 에피소드 정보 가져오는 중", "Getting the podcast episode")) { [self] in
+            let local = try await PodcastService.prepare(showID: show, episodeID: episode) { phase, p in
+                Task { @MainActor [weak self] in
+                    guard let self, self.source == nil else { return }  // still opening
+                    self.busy = phase
+                    self.progress = p
+                }
+            }
+            let info = try await MediaService.probe(local.audioURL)
+            guard info.duration > 0 else {
+                throw FFmpegError.failed(tool: "ffprobe", status: 0, message: tr("재생 길이를 알 수 없습니다.", "Unknown duration."))
+            }
+            podcast = local
+            self.info = info
+            playback.duration = info.duration
+            playback.load(local.audioURL)
+            self.source = source
+            remember(source, title: local.show.isEmpty ? local.title : "\(local.show) — \(local.title)")
+
+            let saved = restore(SidecarStore.load(for: source), duration: info.duration)
+            restoring = false
+            // Podcasts have no captions: an earlier Whisper transcript, or a new one in the background.
+            let transcript = WhisperService.cached(MediaSource.podcastDir(episode))
+            if let transcript { setSubtitles(transcript, tag: WhisperService.sourceTag) }
+
+            progress = nil
+            let env = try await loadEnvelope(source, label: tr("파형 분석 중", "Analyzing the waveform")) { report in
+                try await MediaService.audioEnvelope(local.audioURL, duration: info.duration, onProgress: report)
+            }
+            guard self.source == source else { return }
+            envelope = env
+            finishOpening(saved: saved)
+            if transcript == nil { startWhisper() }
+        }
     }
 
     /// Applies a saved project (settings, cuts, X marks, position). Returns it.
@@ -390,18 +459,25 @@ final class ProjectModel {
     var isTranscribing: Bool { whisperPhase != nil }
     @ObservationIgnored private var whisperTask: Task<Void, Never>?
 
-    /// Transcribes the YouTube audio with faster-whisper while the user keeps studying, then
-    /// replaces the subtitles and (unless boundaries were edited by hand) re-splits.
+    /// Transcribes the YouTube or podcast audio with faster-whisper while the user keeps studying,
+    /// then replaces the subtitles and (unless boundaries were edited by hand) re-splits.
     func startWhisper() {
-        guard let video = youtube, let audio = video.analysisAudioURL, whisperTask == nil else { return }
-        let source = MediaSource.youtube(id: video.id)
-        if let cached = WhisperService.cached(MediaSource.youtubeDir(video.id)) {
+        guard whisperTask == nil, let source, let dir = source.dataDir else { return }
+        let audio: URL, headers: [String: String], duration: Double
+        if let video = youtube, let url = video.analysisAudioURL {
+            (audio, headers, duration) = (url, video.headers, video.duration)
+        } else if let episode = podcast, let info {
+            (audio, headers, duration) = (episode.audioURL, [:], info.duration)  // the local copy
+        } else {
+            return
+        }
+        if let cached = WhisperService.cached(dir) {
             applyWhisper(cached)
             return
         }
         whisperPhase = tr("받아쓰기 준비", "Preparing to transcribe")
         whisperProgress = nil
-        let language = captionLanguage
+        let language = captionLanguage  // nil for podcasts: Whisper detects it
         let report: @Sendable (String, Double?) -> Void = { [weak self] phase, p in
             Task { @MainActor in
                 guard let self, self.source == source, self.whisperTask != nil else { return }
@@ -412,7 +488,7 @@ final class ProjectModel {
         whisperTask = Task { [weak self] in
             do {
                 let words = try await WhisperService.transcribe(
-                    dir: MediaSource.youtubeDir(video.id), audioURL: audio, headers: video.headers, duration: video.duration,
+                    dir: dir, audioURL: audio, headers: headers, duration: duration,
                     language: language, onProgress: report)
                 guard let self, !Task.isCancelled, self.source == source else { return }
                 self.finishWhisper()
@@ -529,7 +605,7 @@ final class ProjectModel {
 
     private var subtitleNote: String {
         subtitles.map {
-            isYouTube ? tr(" 자막을 문장 \($0.cues.count)개로 정리했습니다 (V: 보기/숨기기).", " Subtitles regrouped into \($0.cues.count) sentences (V: show/hide).")
+            isOnline ? tr(" 자막을 문장 \($0.cues.count)개로 정리했습니다 (V: 보기/숨기기).", " Subtitles regrouped into \($0.cues.count) sentences (V: show/hide).")
                       : tr(" 자막 \($0.cues.count)개를 불러왔습니다 (V: 보기/숨기기).", " Loaded \($0.cues.count) subtitles (V: show/hide).")
         } ?? ""
     }
