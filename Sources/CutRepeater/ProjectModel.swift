@@ -21,7 +21,19 @@ final class ProjectModel {
     private(set) var envelope: Envelope?
     private(set) var frames: [TimedFrame] = []
     /// From an .srt file next to the media, or YouTube captions regrouped into sentences.
-    private(set) var subtitles: Subtitles?
+    /// The automatic split draws boundaries from these cues; what is shown is `sentenceTexts`.
+    private(set) var subtitles: Subtitles? {
+        didSet {
+            let timed = subtitles?.timedWords()
+            setSubtitleWords(timed?.words ?? [], separator: timed?.separator ?? " ")
+        }
+    }
+    /// The subtitle words with their times (captions, Whisper, or spread over .srt cues).
+    @ObservationIgnored private var subtitleWords: [TimedWord] = []
+    @ObservationIgnored private var subtitleSeparator = " "
+    /// Subtitle text per sentence: the words whose middle lies in it. Rebuilt whenever the
+    /// boundaries change, so moving, adding or removing one moves the words with it.
+    private(set) var sentenceTexts: [String] = []
     var showSubtitles = true
 
     // Sentences
@@ -29,6 +41,7 @@ final class ProjectModel {
         didSet {
             playback.cuts = cuts
             updateBounds()
+            rebuildSentenceTexts()
             // Edits adjust `skipped` / `bookmarked` first; this only guards against a mismatch.
             if skipped.count != cuts.count + 1 {
                 skipped = Array((skipped + Array(repeating: false, count: cuts.count + 1)).prefix(cuts.count + 1))
@@ -449,6 +462,43 @@ final class ProjectModel {
         let cues = SentenceSegmenter.sentences(words, params: params, language: captionLanguage)
         subtitles = cues.isEmpty ? nil : Subtitles(cues: cues)
         subtitleSource = cues.isEmpty ? nil : tag
+        // The caption words themselves, not the cues spread out again: their own timings are exact.
+        if !cues.isEmpty {
+            setSubtitleWords(words, separator: SentenceSegmenter.joinsWithoutSpaces(captionLanguage) ? "" : " ")
+        }
+    }
+
+    private func setSubtitleWords(_ words: [TimedWord], separator: String) {
+        subtitleWords = words.sorted { $0.start < $1.start }
+        subtitleSeparator = separator
+        rebuildSentenceTexts()
+    }
+
+    /// One pass over the words, sentence by sentence (cheap enough to run on every drag step).
+    private func rebuildSentenceTexts() {
+        guard !subtitleWords.isEmpty else {
+            if !sentenceTexts.isEmpty { sentenceTexts = [] }
+            return
+        }
+        var groups = Array(repeating: [String](), count: cuts.count + 1)
+        var segment = 0
+        for word in subtitleWords {
+            let mid = (word.start + word.end) / 2
+            while segment < cuts.count && mid >= cuts[segment] { segment += 1 }
+            groups[segment].append(word.text)
+        }
+        let texts = groups.map { $0.joined(separator: subtitleSeparator) }
+        if texts != sentenceTexts { sentenceTexts = texts }
+    }
+
+    /// The subtitle to show: the whole current sentence's text once there are sentences (also
+    /// while paused or parked in the pause before it), otherwise the cue at the playhead.
+    /// Reads the playback time only in the latter case, so the view redraws per sentence.
+    var currentSubtitle: String? {
+        guard !cuts.isEmpty else { return subtitles?.displayCue(at: playback.currentTime)?.text }
+        let segment = playback.currentSegment
+        guard sentenceTexts.indices.contains(segment), !sentenceTexts[segment].isEmpty else { return nil }
+        return sentenceTexts[segment]
     }
 
     // MARK: Whisper (background)

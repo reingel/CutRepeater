@@ -44,9 +44,25 @@ final class PlaybackController {
     @ObservationIgnored private var movingTask: Task<Void, Never>?
 
     private func updateSegment() {
-        let s = cuts.firstIndex(where: { currentTime < $0 }) ?? cuts.count
-        if s != currentSegment { currentSegment = s }
+        // A seek to a boundary can land a hair before it (the player rounds the time), so a
+        // playhead within `slack` before a boundary is already in the next sentence; otherwise
+        // starting a sentence flashes the previous one (its subtitle) first.
+        let slack = 0.005
+        // Repeat mode stops a few ms after the boundary it is about to stop at: stay in this
+        // sentence until then, or the next one flashes before going back.
+        var t = currentTime
+        if let stopAt, isPlaying { t = min(t, stopAt - 2 * slack) }
+        let s = cuts.firstIndex(where: { t < $0 - slack }) ?? cuts.count
+        if s != currentSegment {
+            if Self.debug {  // dev
+                print(String(format: "segment %d → %d at %.4f (player %.4f)", currentSegment, s, currentTime,
+                             player.currentTime().seconds))
+                fflush(stdout)
+            }
+            currentSegment = s
+        }
     }
+    private static let debug = ProcessInfo.processInfo.environment["CUTREPEATER_DEBUG"] != nil
 
     private func markMoving() {
         isMoving = true
@@ -171,9 +187,9 @@ final class PlaybackController {
     /// Exact (zero-tolerance) seek. Rapid calls while scrubbing are coalesced so only the latest target is chased.
     func seek(to time: Double) {
         let t = min(max(0, time), max(0, duration))
+        clearBoundary()  // re-armed from the new position once the seek lands; first, so the sentence follows `t` at once
         currentTime = t
         markMoving()
-        clearBoundary()  // re-armed from the new position once the seek lands
         guard isReady else { return }
         if isSeeking {
             pendingSeek = t
