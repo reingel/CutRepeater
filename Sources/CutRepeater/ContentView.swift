@@ -141,7 +141,7 @@ struct ContentView: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if model.showSubtitles, model.subtitles != nil {
+                    if model.showSubtitles || model.selectedCutContext != nil, model.subtitles != nil {
                         SubtitleText(model: model, size: 22)
                             .padding(.horizontal, 30)
                             .padding(.bottom, 48)  // above the playback badge
@@ -686,7 +686,7 @@ private struct SentencePanel: View {
                     SentenceProgress(playback: playback, start: start, end: end)
                 }
                 .frame(maxHeight: 220)
-            if model.showSubtitles, model.subtitles != nil {
+            if model.showSubtitles || model.selectedCutContext != nil, model.subtitles != nil {
                 SubtitleText(model: model, size: 26)
                     .frame(minHeight: 80, alignment: .top)
             }
@@ -701,7 +701,23 @@ private struct SubtitleText: View {
     let size: CGFloat
 
     var body: some View {
-        if let text = model.currentSubtitle {
+        if let context = model.selectedCutContext {
+            // Editing a boundary: the end of the sentence before it over the start of the one after,
+            // with the boundary's colour between them (shown even with V off).
+            VStack(spacing: 10) {
+                Text(context.before.isEmpty ? "—" : context.before)
+                    .lineLimit(1).truncationMode(.head)
+                    .foregroundStyle(.white.opacity(0.75))
+                Text(context.after.isEmpty ? "—" : context.after)
+                    .lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(.white)
+            }
+            .overlay { Rectangle().fill(Color.orange).frame(height: 2) }  // as wide as the longer line
+            .font(.system(size: size, weight: .semibold))
+            .shadow(color: .black, radius: 2)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+        } else if let text = model.currentSubtitle {
             Text(text)
                 .lineLimit(6)
                 .font(.system(size: size, weight: .semibold))

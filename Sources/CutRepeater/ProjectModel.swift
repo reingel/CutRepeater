@@ -502,6 +502,13 @@ final class ProjectModel {
         return sentenceTexts[segment]
     }
 
+    /// While a boundary is selected for editing: the subtitles of the sentences on either side of it.
+    var selectedCutContext: (before: String, after: String)? {
+        guard subtitles != nil, let c = selectedCut, cuts.indices.contains(c),
+              sentenceTexts.indices.contains(c + 1) else { return nil }
+        return (sentenceTexts[c], sentenceTexts[c + 1])
+    }
+
     // MARK: Whisper (background)
 
     /// Transcription progress while Whisper runs ("받아쓰기", 0...1).
