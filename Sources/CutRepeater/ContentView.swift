@@ -147,6 +147,7 @@ struct ContentView: View {
                             .padding(.bottom, 48)  // above the playback badge
                     }
                 }
+                .hidesIdleCursor()  // out of the way while watching
             } else {
                 SentencePanel(model: model, playback: model.playback)
                     .padding(.horizontal, 24)

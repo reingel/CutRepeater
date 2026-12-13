@@ -39,3 +39,29 @@ final class PlayerLayerView: NSView {
         CATransaction.commit()
     }
 }
+
+/// Hides the mouse pointer once it has rested over the view for `delay`; any movement shows it again.
+struct HidesIdleCursor: ViewModifier {
+    let delay: Duration
+    @ViewState private var timer: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            .onContinuousHover { phase in
+                timer?.cancel()
+                guard case .active = phase else { timer = nil; return }
+                timer = Task { @MainActor in
+                    try? await Task.sleep(for: delay)
+                    guard !Task.isCancelled, NSApp.isActive else { return }
+                    NSCursor.setHiddenUntilMouseMoves(true)
+                }
+            }
+            .onDisappear { timer?.cancel() }
+    }
+}
+
+extension View {
+    func hidesIdleCursor(after delay: Duration = .seconds(5)) -> some View {
+        modifier(HidesIdleCursor(delay: delay))
+    }
+}
