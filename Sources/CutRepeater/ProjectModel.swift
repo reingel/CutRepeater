@@ -809,6 +809,22 @@ final class ProjectModel {
         toggleBookmark(currentSegment)
     }
 
+    /// Moves to the next / previous bookmarked sentence (Tab / ⇧Tab) and plays it, wrapping around
+    /// at the ends.
+    func goToBookmark(forward: Bool) {
+        guard info != nil else { return }
+        let marked = bookmarked.indices.filter { bookmarked[$0] }
+        guard !marked.isEmpty else {
+            infoMessage = tr("북마크한 문장이 없습니다 (B로 북마크합니다).", "No bookmarked sentences (B bookmarks one).")
+            return
+        }
+        let current = currentSegment
+        let target = forward
+            ? marked.first(where: { $0 > current }) ?? marked[0]
+            : marked.last(where: { $0 < current }) ?? marked[marked.count - 1]
+        goToSegment(target)
+    }
+
     /// Moves to the start of sentence `i` and plays from there.
     func goToSegment(_ i: Int) {
         guard info != nil else { return }

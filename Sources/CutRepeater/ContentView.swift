@@ -421,6 +421,10 @@ struct ContentView: View {
             model.zoom(steps: keyCode == 24 || keyCode == 69 ? 1 : -1)
             return true
         }
+        if keyCode == 48, mods.isSubset(of: [.shift]) {  // Tab / ⇧Tab: next / previous bookmark
+            model.goToBookmark(forward: !shift)
+            return true
+        }
         guard !mods.contains(.command), !mods.contains(.option), !shift else { return false }
         switch keyCode {
         case 49: model.playback.togglePlay()                    // space
