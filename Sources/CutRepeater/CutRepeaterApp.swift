@@ -45,7 +45,15 @@ struct CutRepeaterApp: App {
                 Divider()
                 Button(tr("파형 캐시 지우기", "Clear Waveform Cache")) { model.clearEnvelopeCache() }
             }
+            CommandGroup(replacing: .help) {
+                HelpMenuButton()
+            }
         }
+
+        Window(tr("CutRepeater 도움말", "CutRepeater Help"), id: HelpView.windowID) {
+            HelpView()
+        }
+        .defaultSize(width: 480, height: 640)
     }
 }
 

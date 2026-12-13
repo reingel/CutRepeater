@@ -30,7 +30,8 @@ final class ProjectModel {
     }
     /// The subtitle words with their times (captions, Whisper, or spread over .srt cues).
     @ObservationIgnored private var subtitleWords: [TimedWord] = []
-    @ObservationIgnored private var subtitleSeparator = " "
+    /// " ", or "" for languages written without spaces (joining words, masking them).
+    @ObservationIgnored private(set) var subtitleSeparator = " "
     /// Subtitle text per sentence: the words whose middle lies in it. Rebuilt whenever the
     /// boundaries change, so moving, adding or removing one moves the words with it.
     private(set) var sentenceTexts: [String] = []

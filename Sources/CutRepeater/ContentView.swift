@@ -230,31 +230,7 @@ struct ContentView: View {
 
             Divider()
 
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(tr("도움말", "Help")).font(.callout.weight(.medium))
-                    ForEach(Self.helpSections, id: \.title) { section in
-                        Divider().padding(.top, 6)
-                        Text(section.title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .padding(.top, 2)
-                        ForEach(section.items, id: \.0) { key, text in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(key)
-                                    .font(.caption.monospaced().weight(.semibold))
-                                    .frame(width: 78, alignment: .leading)
-                                Text(text)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrollIndicators(.never)
+            SubtitleList(model: model, playback: model.playback)
         }
         .padding(14)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -303,43 +279,6 @@ struct ContentView: View {
         }
     }
 
-    private static let helpSections: [(title: String, items: [(String, String)])] = [
-        (tr("파일", "File"), [
-            ("⌘O", tr("열기 (끌어다 놓기도 가능)", "Open (or drag and drop)")),
-            ("⌘U", tr("YouTube·Apple 팟캐스트 링크 열기", "Open a YouTube or Apple Podcasts link")),
-            (tr("파일 메뉴", "File menu"), tr("최근 항목 열기", "Open Recent")),
-            ("⌘K", tr("문장 다시 나누기 (Split)", "Split into sentences again")),
-        ]),
-        (tr("재생", "Playback"), [
-            ("Space", tr("재생 / 정지", "Play / pause")),
-            ("M", tr("연속 ↔ 반복 재생", "Continuous ↔ repeat")),
-            ("1 / 2", tr("연속 / 반복 재생", "Continuous / repeat")),
-            ("0", tr("처음으로 가서 재생", "Go to the start and play")),
-            ("S", tr("현재 문장 처음부터 재생", "Replay the current sentence")),
-            ("↑ / ↓, A / D", tr("이전 / 다음 문장 재생", "Play the previous / next sentence")),
-            (tr("번호 클릭", "Click number"), tr("그 문장 재생", "Play that sentence")),
-            ("V", tr("자막 보기 / 숨기기 (.srt·YouTube 자막)", "Show / hide subtitles (.srt, YouTube)")),
-            ("X", tr("현재 문장 미재생 표시 / 해제 (반복 재생의 ↑↓·A/D가 건너뜀)", "Mark / unmark the sentence as skipped (↑↓, A/D pass it in repeat mode)")),
-            ("B", tr("현재 문장 북마크 / 해제 (녹색으로 표시)", "Bookmark / unbookmark the sentence (tinted green)")),
-        ]),
-        (tr("커서", "Cursor"), [
-            (tr("드래그", "Drag"), tr("커서 이동", "Move the cursor")),
-            ("← / →", tr("커서 미세 이동 (1프레임 · 0.01초)", "Nudge the cursor (1 frame · 0.01 s)")),
-            ("⌘ + ← / →", tr("커서 1초 이동", "Move the cursor 1 s")),
-            (tr("⌘ + 휠, 핀치", "⌘ + wheel, pinch"), tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
-            ("⇧ + + / −", tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
-            ("⇧ + ← / →", tr("이전 / 다음 구분선으로 이동 후 정지 (선택)", "Go to the previous / next boundary, stop and select it")),
-        ]),
-        (tr("구분선", "Boundaries"), [
-            (tr("클릭(선)", "Click (line)"), tr("구분선 선택", "Select a boundary")),
-            (tr("드래그(선)", "Drag (line)"), tr("구분선 이동 (선 위에서 ↔ 커서)", "Move a boundary (↔ pointer over it)")),
-            ("⌥ + ← / →", tr("선택한 구분선 미세 이동", "Nudge the selected boundary")),
-            ("C", tr("커서 위치에 구분선 추가", "Add a boundary at the cursor")),
-            (tr("더블클릭", "Double-click"), tr("그 위치에 구분선 추가", "Add a boundary there")),
-            ("⌘ + Delete", tr("선택한 구분선 삭제", "Delete the selected boundary")),
-            (tr("우클릭(선)", "Right-click (line)"), tr("구분선 삭제 메뉴", "Menu to delete a boundary")),
-        ]),
-    ]
 
     // MARK: Status bar
 
@@ -608,6 +547,100 @@ private struct SubtitleBadge: View {
 }
 
 /// For audio files: the current sentence's number and its waveform, large, with the playhead.
+/// Side panel: every sentence's subtitle, masked as in LangRepeater (first and last word, `_` for
+/// the letters between), except the current sentence while subtitles are shown (V). The current
+/// sentence is kept in the middle; clicking a row plays that sentence.
+private struct SubtitleList: View {
+    let model: ProjectModel
+    let playback: PlaybackController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(tr("문장 목록", "Sentences")).font(.callout.weight(.medium))
+                Spacer()
+                if model.subtitles != nil {
+                    Text(model.showSubtitles ? tr("V: 현재 문장 보임", "V: current shown") : tr("V: 모두 가림", "V: all masked"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if model.subtitles == nil || model.sentenceTexts.isEmpty {
+                if model.info != nil {
+                    Text(model.isOnline
+                         ? tr("자막 없음 (Whisper로 받아쓰면 생깁니다)", "No subtitles (transcribe with Whisper to get them)")
+                         : tr("자막 없음 (같은 폴더에 같은 이름의 .srt를 두세요)", "No subtitles (put an .srt with the same name next to the file)"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            } else {
+                list
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var list: some View {
+        let texts = model.sentenceTexts
+        let current = playback.currentSegment
+        let reveal = model.showSubtitles
+        let separator = model.subtitleSeparator
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                // Lazy: hundreds of sentences, only the visible rows are built.
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(texts.indices, id: \.self) { i in
+                        let text = texts[i]
+                        SubtitleRow(number: i + 1,
+                                    text: text.isEmpty ? "—" : (i == current && reveal ? text : SubtitleMask.masked(text, separator: separator)),
+                                    isCurrent: i == current,
+                                    isBookmarked: model.bookmarked.indices.contains(i) && model.bookmarked[i],
+                                    isSkipped: model.skipped.indices.contains(i) && model.skipped[i])
+                            .id(i)
+                            .contentShape(Rectangle())
+                            .onTapGesture { model.goToSegment(i) }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .scrollIndicators(.automatic)
+            .onAppear { proxy.scrollTo(current, anchor: .center) }
+            .onChange(of: current) { _, new in
+                withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(new, anchor: .center) }
+            }
+            .onChange(of: texts.count) { proxy.scrollTo(playback.currentSegment, anchor: .center) }
+        }
+    }
+}
+
+private struct SubtitleRow: View, Equatable {
+    let number: Int
+    let text: String
+    let isCurrent: Bool
+    let isBookmarked: Bool
+    let isSkipped: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("\(number)")
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .foregroundStyle(isBookmarked ? Color.green : isCurrent ? Color.accentColor : Color.secondary)
+                .frame(width: 28, alignment: .trailing)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                .strikethrough(isSkipped)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 3)
+        .padding(.horizontal, 4)
+        .background(isCurrent ? Color.accentColor.opacity(0.22) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+        .opacity(isSkipped && !isCurrent ? 0.5 : 1)
+    }
+}
+
 private struct SentencePanel: View {
     let model: ProjectModel
     let playback: PlaybackController

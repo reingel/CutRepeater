@@ -115,3 +115,27 @@ struct Subtitles: Sendable {
         return nil
     }
 }
+
+/// The subtitle list's hidden text, as in LangRepeater: the first and last word stay, the words
+/// between become one `_` per letter, keeping punctuation so the sentence shape still shows.
+enum SubtitleMask {
+    private static let visible: Set<Character> = [".", ",", ";", ":", "?", "!", "-", "'", "’",
+                                                  "、", "。", "，", "？", "！"]
+
+    static func masked(_ text: String, separator: String) -> String {
+        if separator.isEmpty {
+            // Written without spaces: keep the first and last character.
+            let chars = Array(text)
+            guard chars.count > 2 else { return text }
+            return String(chars[0]) + String(chars[1..<(chars.count - 1)].map(mask)) + String(chars[chars.count - 1])
+        }
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.count > 2 else { return words.joined(separator: " ") }
+        let middle = words[1..<(words.count - 1)].map { String($0.map(mask)) }
+        return ([words[0]] + middle + [words[words.count - 1]]).joined(separator: " ")
+    }
+
+    private static func mask(_ c: Character) -> Character {
+        visible.contains(c) || c.isWhitespace ? c : "_"
+    }
+}

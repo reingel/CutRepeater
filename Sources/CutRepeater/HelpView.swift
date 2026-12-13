@@ -1,0 +1,83 @@
+import SwiftUI
+
+/// Help ▸ Keyboard Shortcuts (⌘?): the keys and mouse actions, in their own window.
+struct HelpView: View {
+    var body: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Self.sections, id: \.title) { section in
+                    Text(section.title)
+                        .font(.callout.weight(.semibold))
+                        .padding(.top, 10)
+                    Divider()
+                    ForEach(section.items, id: \.0) { key, text in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(key)
+                                .font(.callout.monospaced().weight(.semibold))
+                                .frame(width: 120, alignment: .leading)
+                            Text(text)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minWidth: 420, idealWidth: 480, minHeight: 400, idealHeight: 640)
+    }
+
+    static let sections: [(title: String, items: [(String, String)])] = [
+        (tr("파일", "File"), [
+            ("⌘O", tr("열기 (끌어다 놓기도 가능)", "Open (or drag and drop)")),
+            ("⌘U", tr("YouTube·Apple 팟캐스트 링크 열기", "Open a YouTube or Apple Podcasts link")),
+            (tr("파일 메뉴", "File menu"), tr("최근 항목 열기", "Open Recent")),
+            ("⌘K", tr("문장 다시 나누기 (Split)", "Split into sentences again")),
+        ]),
+        (tr("재생", "Playback"), [
+            ("Space", tr("재생 / 정지", "Play / pause")),
+            ("M", tr("연속 ↔ 반복 재생", "Continuous ↔ repeat")),
+            ("1 / 2", tr("연속 / 반복 재생", "Continuous / repeat")),
+            ("0", tr("처음으로 가서 재생", "Go to the start and play")),
+            ("S", tr("현재 문장 처음부터 재생", "Replay the current sentence")),
+            ("↑ / ↓, A / D", tr("이전 / 다음 문장 재생", "Play the previous / next sentence")),
+            (tr("번호 클릭", "Click number"), tr("그 문장 재생", "Play that sentence")),
+            ("V", tr("자막 보기 / 숨기기 (왼쪽 자막 목록의 현재 문장도 가림 없이)", "Show / hide subtitles (also the current sentence in the subtitle list, unmasked)")),
+            ("X", tr("현재 문장 미재생 표시 / 해제 (반복 재생의 ↑↓·A/D가 건너뜀)", "Mark / unmark the sentence as skipped (↑↓, A/D pass it in repeat mode)")),
+            ("B", tr("현재 문장 북마크 / 해제 (녹색으로 표시)", "Bookmark / unbookmark the sentence (tinted green)")),
+        ]),
+        (tr("커서", "Cursor"), [
+            (tr("드래그", "Drag"), tr("커서 이동", "Move the cursor")),
+            ("← / →", tr("커서 미세 이동 (1프레임 · 0.01초)", "Nudge the cursor (1 frame · 0.01 s)")),
+            ("⌘ + ← / →", tr("커서 1초 이동", "Move the cursor 1 s")),
+            (tr("⌘ + 휠, 핀치", "⌘ + wheel, pinch"), tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
+            ("⇧ + + / −", tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
+            ("⇧ + ← / →", tr("이전 / 다음 구분선으로 이동 후 정지 (선택)", "Go to the previous / next boundary, stop and select it")),
+        ]),
+        (tr("구분선", "Boundaries"), [
+            (tr("클릭(선)", "Click (line)"), tr("구분선 선택", "Select a boundary")),
+            (tr("드래그(선)", "Drag (line)"), tr("구분선 이동 (선 위에서 ↔ 커서)", "Move a boundary (↔ pointer over it)")),
+            ("⌥ + ← / →", tr("선택한 구분선 미세 이동", "Nudge the selected boundary")),
+            ("C", tr("커서 위치에 구분선 추가", "Add a boundary at the cursor")),
+            (tr("더블클릭", "Double-click"), tr("그 위치에 구분선 추가", "Add a boundary there")),
+            ("⌘ + Delete", tr("선택한 구분선 삭제", "Delete the selected boundary")),
+            (tr("우클릭(선)", "Right-click (line)"), tr("구분선 삭제 메뉴", "Menu to delete a boundary")),
+        ]),
+    ]
+}
+
+/// Help menu item that opens the shortcuts window.
+struct HelpMenuButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(tr("키보드 단축키", "Keyboard Shortcuts")) { openWindow(id: HelpView.windowID) }
+            .keyboardShortcut("/", modifiers: [.command, .shift])
+    }
+}
+
+extension HelpView {
+    static let windowID = "help"
+}
