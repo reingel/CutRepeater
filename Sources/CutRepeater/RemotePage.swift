@@ -1,5 +1,5 @@
 /// The iPhone remote page served by `RemoteServer`. The top third holds two toggles — continuous /
-/// repeat mode (M) and subtitles on / off (V); the bottom two thirds take gestures — tap = Space
+/// repeat mode (M) and the current sentence's bookmark (B); the bottom two thirds take gestures — tap = Space
 /// (play / pause), double tap = V (subtitles), swipe left = A (previous), swipe right = D (next),
 /// swipe up = S (replay the sentence).
 /// Text follows the phone's language (Korean or English).
@@ -30,7 +30,7 @@ enum RemotePage {
   #top button:active { filter: brightness(1.3); }
   #top button small { display: block; font-size: 12px; font-weight: 500; opacity: .7; margin-top: 3px; }
   #mode.repeat { background: #e07b00; }
-  #subs.on { background: #0a64d8; }
+  #bookmark.on { background: #1f9d45; }
   #top button:disabled { opacity: .35; }
   #pad { position: absolute; left: 0; right: 0; bottom: 0; height: 66.667vh; height: 66.667dvh;
     background: #1c1c1e; border-radius: 28px 28px 0 0; touch-action: none;
@@ -49,7 +49,7 @@ enum RemotePage {
 <body>
 <div id="top">
   <button id="mode" disabled></button>
-  <button id="subs" disabled></button>
+  <button id="bookmark" disabled></button>
 </div>
 <div id="pad">
   <div id="flash"></div>
@@ -59,17 +59,19 @@ enum RemotePage {
 const ko = (navigator.language || '').toLowerCase().startsWith('ko');
 const L = ko ? {
   hint: '탭 재생/정지 · 두 번 탭 자막 · ← 이전 · 다음 → · ↑ 다시', cont: '연속 재생', rep: '반복 재생', modeKey: 'M',
-  subsOn: '자막 켬', subsOff: '자막 끔', subsNone: '자막 없음', subsKey: 'V',
+  subsOn: '자막 켬', subsOff: '자막 끔', subsNone: '자막 없음',
+  bmOn: '북마크됨', bmOff: '북마크', bmKey: 'B',
   token: '주소를 다시 여세요', nomedia: '미디어 없음', offline: '연결 안 됨'
 } : {
   hint: 'Tap play/pause · double tap subtitles · ← previous · next → · ↑ replay', cont: 'Continuous', rep: 'Repeat', modeKey: 'M',
-  subsOn: 'Subtitles on', subsOff: 'Subtitles off', subsNone: 'No subtitles', subsKey: 'V',
+  subsOn: 'Subtitles on', subsOff: 'Subtitles off', subsNone: 'No subtitles',
+  bmOn: 'Bookmarked', bmOff: 'Bookmark', bmKey: 'B',
   token: 'Open the address again', nomedia: 'No media', offline: 'Not connected'
 };
 document.documentElement.lang = ko ? 'ko' : 'en';
 document.getElementById('hint').textContent = L.hint;
 const modeBtn = document.getElementById('mode');
-const subsBtn = document.getElementById('subs');
+const bmBtn = document.getElementById('bookmark');
 const token = new URLSearchParams(location.search).get('t') || '';
 const pad = document.getElementById('pad');
 const flash = document.getElementById('flash');
@@ -84,15 +86,15 @@ function show(text, error) {
   flashTimer = setTimeout(() => { flash.classList.remove('show'); pad.classList.remove('error'); }, 700);
 }
 
-// Buttons show the current mode / subtitle state; the Mac can change them too (M, V), so poll.
+// Buttons show the mode and the current sentence's bookmark; the Mac can change them too (M, B), so poll.
 function render(s) {
   const ok = !!(s && s.ok);
   modeBtn.disabled = !ok;
   modeBtn.classList.toggle('repeat', ok && s.repeat);
   modeBtn.innerHTML = (ok && s.repeat ? L.rep : L.cont) + '<small>' + L.modeKey + '</small>';
-  subsBtn.disabled = !ok || !s.hasSubs;
-  subsBtn.classList.toggle('on', ok && s.subs);
-  subsBtn.innerHTML = (!ok || !s.hasSubs ? L.subsNone : s.subs ? L.subsOn : L.subsOff) + '<small>' + L.subsKey + '</small>';
+  bmBtn.disabled = !ok;
+  bmBtn.classList.toggle('on', ok && s.bookmarked);
+  bmBtn.innerHTML = (ok && s.bookmarked ? '★ ' + L.bmOn : '☆ ' + L.bmOff) + '<small>' + L.bmKey + '</small>';
 }
 render(null);
 
@@ -108,7 +110,7 @@ setInterval(poll, 2000);
 document.addEventListener('visibilitychange', poll);
 
 modeBtn.addEventListener('click', () => send('mode', true));
-subsBtn.addEventListener('click', () => send('subs', true));
+bmBtn.addEventListener('click', () => send('bookmark', true));
 
 async function send(cmd, quiet) {
   keepAwake();  // Safari may want a user gesture before it grants the lock

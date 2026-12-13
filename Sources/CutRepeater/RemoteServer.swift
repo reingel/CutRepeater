@@ -5,8 +5,8 @@ import Observation
 import SystemConfiguration
 
 /// iPhone remote: a tiny HTTP server on the local network. Safari on the phone opens the remote page
-/// (`RemotePage`), whose gestures POST `/cmd/play|prev|next|replay` (Space / A / D / S) and whose top buttons
-/// POST `/cmd/mode|subs` (M / V). `GET /state` keeps those buttons in step with the Mac.
+/// (`RemotePage`), whose gestures POST `/cmd/play|prev|next|replay|subs` (Space / A / D / S / V) and whose top buttons
+/// POST `/cmd/mode|bookmark` (M / B). `GET /state` keeps those buttons in step with the Mac.
 /// A token in the URL keeps other devices on the network from driving the app.
 @Observable @MainActor
 final class RemoteServer {
@@ -14,7 +14,7 @@ final class RemoteServer {
     /// 8765, fixed so a phone's home-screen bookmark keeps working (`CUTREPEATER_REMOTE_PORT` for testing).
     static let port: UInt16 = ProcessInfo.processInfo.environment["CUTREPEATER_REMOTE_PORT"].flatMap(UInt16.init) ?? 8765
 
-    enum Command: String { case play, prev, next, replay, mode, subs }
+    enum Command: String { case play, prev, next, replay, mode, subs, bookmark }
 
     private(set) var isRunning = false
     private(set) var lastError: String?
@@ -210,6 +210,7 @@ final class RemoteServer {
         case .replay: model.replaySegment()
         case .mode: model.repeatMode.toggle()
         case .subs: if model.subtitles != nil { model.showSubtitles.toggle() }
+        case .bookmark: model.toggleBookmarkAtPlayhead()
         }
         if command == .prev || command == .next {
             try? await Task.sleep(for: .milliseconds(150))  // let the seek land so the sentence number is current
@@ -217,13 +218,14 @@ final class RemoteServer {
         return state()
     }
 
-    /// What the remote page shows: play state, sentence, mode and subtitles.
+    /// What the remote page shows: play state, sentence, mode, subtitles and the sentence's bookmark.
     private func state() -> String {
         guard let model, model.info != nil else { return #"{"ok":false,"error":"nomedia"}"# }
         let hasSubs = model.subtitles != nil
         return #"{"ok":true,"playing":\#(model.playback.isPlaying),"sentence":\#(model.currentSegment + 1),"#
             + #""count":\#(model.sentenceCount),"repeat":\#(model.repeatMode),"#
-            + #""hasSubs":\#(hasSubs),"subs":\#(hasSubs && model.showSubtitles)}"#
+            + #""hasSubs":\#(hasSubs),"subs":\#(hasSubs && model.showSubtitles),"#
+            + #""bookmarked":\#(model.bookmarked.indices.contains(model.currentSegment) && model.bookmarked[model.currentSegment])}"#
     }
 
     /// A remote gesture counts as using the Mac, like a key press: it wakes the display and resets
