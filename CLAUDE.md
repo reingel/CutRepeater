@@ -14,7 +14,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - 자막이 없거나 자동 자막에 문장 부호가 거의 없으면 faster-whisper(small)로 백그라운드 받아쓰기를 한다. 끝나면 자막과 구분선을 새로 만든다(손으로 고친 구분선이 있으면 Split을 기다린다). 사이드 패널의 "Whisper로 받아쓰기"로 직접 실행할 수도 있다.
 - 팟캐스트(Apple Podcasts 링크, ⌘U·끌어다 놓기): 에피소드 링크(`?i=<에피소드 ID>`)는 yt-dlp(`apple:podcasts`)로 오디오 주소·제목·길이를 얻고, 한 번 내려받아 `Podcasts/<에피소드 ID>/audio.<확장자>`와 `episode.json`으로 보관한다([PodcastService.swift](Sources/CutRepeater/PodcastService.swift)). 팟캐스트 서버가 요청·클라이언트마다 광고를 달리 끼워 길이가 달라지므로(The Daily: curl 1701초, ffmpeg 1822초) 스트리밍하지 않는다. 프로그램 링크(`id<프로그램>`만)는 iTunes Lookup API(`entity=podcastEpisode`)로 에피소드 목록을 보여 준다(에피소드 ID로 Lookup하면 결과가 없다). 자막이 없으므로 Whisper를 자동으로 돌린다.
 - 최근 항목 열기: 파일 메뉴와 첫 화면에 파일·YouTube 영상·팟캐스트를 최근 순으로 15개까지 보여준다(UserDefaults `recentMedia`).
-- mp4의 경우 재생영상과 타임라인, mp3는 타임라인(음성파형)을 보여준다.
+- mp4의 경우 재생영상과 타임라인, mp3는 타임라인(음성파형)을 보여준다. 영상 위에서 마우스 포인터가 5초 동안 멈춰 있으면 포인터를 감추고, 움직이면 다시 보인다(`hidesIdleCursor`).
 - 문장단위로 구분하고 구분선을 나타낸다.
 - 재생커서와 구분선 이동 가능(VideoCutter 참조)
 - 연속재생(구분선 무시), 반복재생(구분선을 만나면 이전 구분선으로 이동 후 정지) 모드
