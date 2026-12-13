@@ -20,11 +20,12 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - 연속재생(구분선 무시), 반복재생(구분선을 만나면 이전 구분선으로 이동 후 정지) 모드
 - 문장 이동(↑↓·A/D)과 S는 바로 재생한다. ⇧+←/→ 구분선 이동은 그 구분선을 선택하고 정지한다(구분선 수정용).
 - 같은 이름의 .srt 파일이 있으면 불러와 영상 영역에 자막을 표시한다(mp3는 파형 아래, V 키로 보이기/숨기기).
+- 왼쪽 패널 아래는 문장 목록이다(`SubtitleList`, ContentView). 문장마다 `sentenceTexts`를 LangRepeater처럼 가려서 보여 준다(`SubtitleMask`: 첫·끝 단어만, 나머지는 글자마다 `_`, `.,;:?!-'’`는 보임, 띄어쓰기 없는 언어는 첫·끝 글자). V가 켜져 있으면 현재 문장만 가림 없이 보이고, 현재 문장을 가운데로 스크롤한다. 줄을 누르면 그 문장을 재생한다. 단축키 도움말은 메뉴의 도움말 → 키보드 단축키(⇧⌘/, `HelpView` 창)로 옮겼다.
 - 화면 자막은 구분선을 따른다(`ProjectModel.sentenceTexts`). 자막 단어(YouTube json3·Whisper는 단어 시각, .srt는 줄 시각을 글자 수로 나눈 추정, `Subtitles.timedWords`)를 중심 시각이 들어가는 문장에 모은다. 구분선이 바뀔 때마다 다시 만들고, 현재 문장(`playback.currentSegment`)의 것을 보여 주므로 정지 중이나 쉼에서도 보인다. 구분선이 아직 없을 때만 재생 시각의 cue(`displayCue`)를 쓴다. 자동 분리(Split)는 여전히 문장 cue(`subtitles`)의 경계를 쓴다.
 - .srt가 있으면 자막 경계를 참고해 구분선을 추가한다(근처 쉼에 맞춤, 자막 안의 쉼 구분선은 제거).
 - 마지막 재생 위치를 저장하고 열 때 복원한다.
 - 앱을 실행하면 마지막으로 학습한 파일, YouTube 영상, 팟캐스트를 자동으로 연다(UserDefaults `lastMediaPath`에 경로나 YouTube·팟캐스트 URL, `CUTREPEATER_OPEN`이 있으면 그것이 우선).
-- 아이폰 리모컨(파일 메뉴 "아이폰 리모컨…"): 앱이 포트 8765에 작은 HTTP 서버를 열고([RemoteServer.swift](Sources/CutRepeater/RemoteServer.swift)), 아이폰 Safari가 리모컨 페이지([RemotePage.swift](Sources/CutRepeater/RemotePage.swift))를 연다. 화면 위 1/3은 연속/반복 모드(M)와 자막 켜기/끄기(V) 버튼, 아래 2/3에서 탭=Space, 두 번 탭=V(탭은 두 번째 탭을 0.25초 기다린다), 왼쪽으로 쓸기=A, 오른쪽으로 쓸기=D, 위로 쓸기=S. 페이지는 2초마다 `/state`로 버튼 상태를 맞춘다. 주소의 토큰(UserDefaults `remoteToken`)이 있어야 조작된다. 켜기 상태는 `remoteEnabled`.
+- 아이폰 리모컨(파일 메뉴 "아이폰 리모컨…"): 앱이 포트 8765에 작은 HTTP 서버를 열고([RemoteServer.swift](Sources/CutRepeater/RemoteServer.swift)), 아이폰 Safari가 리모컨 페이지([RemotePage.swift](Sources/CutRepeater/RemotePage.swift))를 연다. 화면 위 1/3은 연속/반복 모드(M)와 현재 문장 북마크(B) 버튼, 아래 2/3에서 탭=Space, 두 번 탭=V(탭은 두 번째 탭을 0.25초 기다린다), 왼쪽으로 쓸기=A, 오른쪽으로 쓸기=D, 위로 쓸기=S. 페이지는 2초마다 `/state`로 버튼 상태를 맞춘다. 주소의 토큰(UserDefaults `remoteToken`)이 있어야 조작된다. 켜기 상태는 `remoteEnabled`.
 - 언어: 맥 앱은 시스템(또는 앱별) 언어가 한국어면 한국어, 아니면 영어로 나온다. 문자열은 `tr("한국어", "English")`로 나란히 쓴다([Localization.swift](Sources/CutRepeater/Localization.swift)). 아이폰 페이지는 아이폰 언어(`navigator.language`)를 따른다.
 - B로 문장을 북마크한다. 북마크한 문장은 타임라인에 녹색으로 칠하고 번호도 녹색이다. 구분선을 추가하면 두 문장이 북마크를 물려받고, 지워서 합치면 둘 중 하나라도 북마크였으면 남는다. 다시 나누면 X 표시와 같은 규칙으로 옮긴다. `.cutrepeater.json`의 `bookmarked`에 저장한다.
 - X로 미재생 문장을 표시한다(VideoCutter의 버림 표시와 같은 모양). 반복재생의 ↑↓·A/D 이동은 X 문장을 건너뛰고, 연속재생은 X 문장도 재생한다. 번호 클릭은 X 문장도 재생한다.
@@ -43,7 +44,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
   - `CUTREPEATER_PLAY=<n>`: 로딩이 끝나면 n번째 문장을 재생한다
   - `CUTREPEATER_NAV=1,-1`: 그다음 1초 간격으로 ↓, ↑ 이동을 하고 도착한 문장 번호를 출력한다
   - `CUTREPEATER_DEBUG=1`: 반복 모드가 멈출 때 시각, 현재 문장이 바뀔 때 시각, 타임라인이 자동 스크롤할 때 대상 줄을 출력한다
-  - `CUTREPEATER_REMOTE=1`: 아이폰 리모컨 서버를 켠다. `CUTREPEATER_REMOTE_PORT`로 포트를 바꿀 수 있다(실행 중인 앱과 함께 시험할 때). 확인: `curl -X POST "localhost:8765/cmd/next?t=$(defaults read local.cutrepeater remoteToken)"`(play / prev / next / replay / mode / subs), 상태: `GET /state?t=…`
+  - `CUTREPEATER_REMOTE=1`: 아이폰 리모컨 서버를 켠다. `CUTREPEATER_REMOTE_PORT`로 포트를 바꿀 수 있다(실행 중인 앱과 함께 시험할 때). 확인: `curl -X POST "localhost:8765/cmd/next?t=$(defaults read local.cutrepeater remoteToken)"`(play / prev / next / replay / mode / subs / bookmark), 상태: `GET /state?t=…`
   - `CUTREPEATER_ZOOM=3`: 타임라인 확대 단계(1~4)
   - `CUTREPEATER_SCROLLTEST=1`: 타임라인을 첫 줄부터 끝 줄까지 한 줄씩 스크롤하고 걸린 시간(ms/줄)을 출력한 뒤 종료한다(성능 측정)
 - 파형 분석(`Envelope`)은 `~/Library/Caches/CutRepeater/Envelopes/`에 캐시한다([EnvelopeCache.swift](Sources/CutRepeater/EnvelopeCache.swift)). 키는 YouTube면 `yt-<영상 ID>`, 팟캐스트면 `pod-<에피소드 ID>`, 파일이면 경로·크기·수정 시각의 SHA-256이다. 1 GB를 넘으면 오래 안 쓴 것부터 지운다. 분석 방식(샘플레이트·hop·스케일)을 바꾸면 `EnvelopeCache.version`을 올린다. `CUTREPEATER_NO_ENVELOPE_CACHE=1`로 끄고, `--selftest <…> --cache-check`로 캐시와 새 분석이 같은지 확인한다. 파일 메뉴 "파형 캐시 지우기"로 비운다.
