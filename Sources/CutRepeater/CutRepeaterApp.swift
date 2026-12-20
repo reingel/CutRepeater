@@ -54,6 +54,10 @@ struct CutRepeaterApp: App {
             HelpView()
         }
         .defaultSize(width: 480, height: 640)
+
+        Settings {
+            SettingsView(model: model)
+        }
     }
 }
 

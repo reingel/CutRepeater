@@ -199,32 +199,6 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text(tr("문장 나누기", "Sentence splitting")).font(.callout.weight(.medium))
-                ParamSlider(title: tr("무음 기준", "Silence level"), value: $model.params.thresholdOffset, range: 4...30, step: 1,
-                            format: { "+\(Int($0)) dB" },
-                            help: tr("잡음 수준보다 이만큼 작은 소리까지 쉼으로 봅니다. 높이면 문장이 더 잘게 나뉩니다.", "Sound within this many dB of the noise floor counts as a pause. Higher values split sentences more finely."),
-                            onCommit: autoSplit)
-                ParamSlider(title: tr("최소 쉼", "Min pause"), value: $model.params.minSilence, range: 0.15...1.0, step: 0.05,
-                            format: { String(format: tr("%.2f초", "%.2f s"), $0) },
-                            help: tr("이보다 긴 쉼에서 문장을 나눕니다.", "Sentences are split at pauses longer than this."), onCommit: autoSplit)
-                ParamSlider(title: tr("최소 문장", "Min sentence"), value: $model.params.minSentence, range: 0.5...4, step: 0.25,
-                            format: { String(format: tr("%.2f초", "%.2f s"), $0) },
-                            help: tr("이보다 짧은 문장은 이웃 문장과 합칩니다.", "Sentences shorter than this are merged with a neighbour."), onCommit: autoSplit)
-                ParamSlider(title: tr("최대 문장", "Max sentence"), value: $model.params.maxSentence, range: 5...30, step: 1,
-                            format: { String(format: tr("%.0f초", "%.0f s"), $0) },
-                            help: tr("이보다 긴 문장은 그 안의 가장 긴 쉼에서 한 번 더 나눕니다.", "Sentences longer than this are split again at their longest pause."), onCommit: autoSplit)
-                if model.subtitles != nil {
-                    Toggle(isOn: Binding(get: { model.params.useSubtitles },
-                                         set: { model.params.useSubtitles = $0; autoSplit() })) {
-                        Text(model.isYouTube ? tr("자막 문장 경계도 구분선으로", "Also cut at subtitle sentences") : tr("자막(.srt) 경계도 구분선으로", "Also cut at subtitle (.srt) boundaries")).font(.caption)
-                    }
-                    .toggleStyle(.checkbox)
-                    .help(tr("자막과 자막 사이에도 구분선을 넣습니다. 위치는 근처의 쉼에 맞춥니다.", "Adds boundaries between subtitles too, moved to the nearest pause."))
-                }
-            }
-            .disabled(model.envelope == nil)
-
             if model.isOnline && model.info != nil {
                 onlineSubtitlePanel
             }
@@ -270,16 +244,6 @@ struct ContentView: View {
             }
         }
     }
-
-    /// Re-split after a slider is released, unless boundaries were edited by hand (then ⌘K asks first).
-    private func autoSplit() {
-        if model.edited {
-            model.infoMessage = tr("손으로 고친 구분선이 있어 자동으로 다시 나누지 않았습니다. Split(⌘K)을 누르세요.", "Boundaries were edited by hand, so they were not split again automatically. Press Split (⌘K).")
-        } else {
-            model.resplit()
-        }
-    }
-
 
     // MARK: Status bar
 
@@ -750,32 +714,6 @@ private struct SentenceProgress: View {
             }
         }
         .allowsHitTesting(false)
-    }
-}
-
-/// A labelled slider for one split setting; `onCommit` runs when the knob is released.
-private struct ParamSlider: View {
-    let title: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    let step: Double
-    let format: (Double) -> String
-    let help: String
-    let onCommit: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(title).font(.caption)
-                Spacer()
-                Text(format(value)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            Slider(value: $value, in: range, step: step) { editing in
-                if !editing { onCommit() }
-            }
-            .controlSize(.small)
-        }
-        .help(help)
     }
 }
 

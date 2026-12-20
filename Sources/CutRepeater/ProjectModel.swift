@@ -730,6 +730,15 @@ final class ProjectModel {
         markEdited()
     }
 
+    /// After a split setting changes: split again, unless boundaries were edited by hand.
+    func autoSplit() {
+        if edited {
+            infoMessage = tr("손으로 고친 구분선이 있어 자동으로 다시 나누지 않았습니다. Split(⌘K)을 누르세요.", "Boundaries were edited by hand, so they were not split again automatically. Press Split (⌘K).")
+        } else {
+            resplit()
+        }
+    }
+
     /// Removes every boundary after `time`, so the rest becomes one sentence: a music video split
     /// by song, one song at a time. It keeps a bookmark if any part had one, an X only if all did.
     func removeCuts(after time: Double) {
