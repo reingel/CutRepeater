@@ -227,7 +227,9 @@ struct ContentView: View {
                         Text("\(Int(p * 100))%").font(.caption).monospacedDigit()
                     }
                     Spacer()
-                    Button(tr("중지", "Stop")) { model.cancelWhisper() }.controlSize(.small)
+                    Button(tr("취소", "Cancel")) { model.cancelWhisper() }
+                        .controlSize(.small)
+                        .help(tr("받아쓰기를 멈춥니다. 지금 자막은 그대로 남습니다.", "Stops transcribing. The current subtitles stay."))
                 }
                 Text(tr("받아쓰는 동안에도 학습할 수 있습니다. 끝나면 자막과 구분선을 새로 만듭니다.", "You can keep studying while it transcribes. When it finishes, the subtitles and boundaries are rebuilt."))
                     .font(.caption2)
@@ -241,6 +243,15 @@ struct ContentView: View {
                 .controlSize(.small)
                 .disabled(model.envelope == nil)
                 .help(tr("faster-whisper(\(WhisperService.model))로 음성을 받아써서 문장부호가 있는 자막을 만들고 문장을 다시 나눕니다. 백그라운드에서 실행됩니다.", "Transcribes the audio with faster-whisper (\(WhisperService.model)) into punctuated subtitles and splits the sentences again. Runs in the background."))
+            } else {
+                Button {
+                    model.confirmWhisperAgain()
+                } label: {
+                    Label(tr("Whisper로 다시 받아쓰기", "Transcribe Again with Whisper"), systemImage: "arrow.clockwise")
+                }
+                .controlSize(.small)
+                .disabled(model.envelope == nil)
+                .help(tr("받아 둔 결과를 쓰지 않고 새로 받아씁니다.", "Transcribes anew instead of using the saved transcript."))
             }
         }
     }

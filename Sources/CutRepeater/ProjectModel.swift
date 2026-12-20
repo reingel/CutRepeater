@@ -526,7 +526,9 @@ final class ProjectModel {
 
     /// Transcribes the YouTube or podcast audio with faster-whisper while the user keeps studying,
     /// then replaces the subtitles and (unless boundaries were edited by hand) re-splits.
-    func startWhisper() {
+    /// `again`: transcribe anew even if there is a transcript already (it stays until the new one
+    /// is complete, so cancelling keeps it).
+    func startWhisper(again: Bool = false) {
         guard whisperTask == nil, let source, let dir = source.dataDir else { return }
         let audio: URL, headers: [String: String], duration: Double
         if let video = youtube, let url = video.analysisAudioURL {
@@ -536,7 +538,7 @@ final class ProjectModel {
         } else {
             return
         }
-        if let cached = WhisperService.cached(dir) {
+        if !again, let cached = WhisperService.cached(dir) {
             if captionLanguage == nil { captionLanguage = WhisperService.language(dir) }
             applyWhisper(cached)
             return
@@ -586,6 +588,18 @@ final class ProjectModel {
         whisperTask = nil
         whisperPhase = nil
         whisperProgress = nil
+    }
+
+    /// Asks first: transcribing again takes minutes and, unless boundaries were edited by hand,
+    /// replaces them when it finishes.
+    func confirmWhisperAgain() {
+        let alert = NSAlert()
+        alert.messageText = tr("Whisper로 다시 받아쓸까요?", "Transcribe again with Whisper?")
+        alert.informativeText = tr("몇 분 걸립니다. 끝나면 자막을 새로 만들고, 손으로 고친 구분선이 없으면 문장도 다시 나눕니다. 받아쓰는 중에 취소하면 지금 자막이 그대로 남습니다.",
+                                   "This takes a few minutes. When it finishes, the subtitles are rebuilt, and the sentences split again unless boundaries were edited by hand. Cancelling while it runs keeps the current subtitles.")
+        alert.addButton(withTitle: tr("다시 받아쓰기", "Transcribe Again"))
+        alert.addButton(withTitle: tr("취소", "Cancel"))
+        if alert.runModal() == .alertFirstButtonReturn { startWhisper(again: true) }
     }
 
     func cancelWhisper() {
