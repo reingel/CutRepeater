@@ -36,6 +36,10 @@ final class ProjectModel {
     /// boundaries change, so moving, adding or removing one moves the words with it.
     private(set) var sentenceTexts: [String] = []
     var showSubtitles = true
+    /// T: the timeline can be hidden for a larger video (UserDefaults `showTimeline`).
+    var showTimeline = UserDefaults.standard.object(forKey: "showTimeline") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showTimeline, forKey: "showTimeline") }
+    }
 
     // Sentences
     private(set) var cuts: [Double] = [] {

@@ -20,7 +20,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .frame(minHeight: 160)
                 Divider()
-                if model.info != nil {
+                if model.info != nil, model.showTimeline {
                     TimelineView(model: model, zoom: model.zoom)
                         .background(FrameReporter { model.timelineFrame = $0 })
                         .padding(.horizontal, 8)
@@ -437,6 +437,9 @@ struct ContentView: View {
         case 29: model.goToSegment(0)                           // 0: back to the start, playing
         case 8: model.addCutAtPlayhead()                        // C
         case 9: model.showSubtitles.toggle()                    // V
+        case 17:                                                // T: show / hide the timeline
+            model.showTimeline.toggle()
+            if !model.showTimeline { model.timelineFrame = .zero }  // no wheel zoom over the empty space
         case 7: model.toggleSkipAtPlayhead()                    // X
         case 11: model.toggleBookmarkAtPlayhead()               // B
         default: return false
