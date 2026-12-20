@@ -726,6 +726,19 @@ final class ProjectModel {
         markEdited()
     }
 
+    /// Removes every boundary after `time`, so the rest becomes one sentence: a music video split
+    /// by song, one song at a time. It keeps a bookmark if any part had one, an X only if all did.
+    func removeCuts(after time: Double) {
+        guard let first = cuts.firstIndex(where: { $0 > time }) else { return }
+        skipped[first] = skipped[first...].allSatisfy { $0 }
+        skipped.removeSubrange((first + 1)...)
+        bookmarked[first] = bookmarked[first...].contains(true)
+        bookmarked.removeSubrange((first + 1)...)
+        cuts.removeSubrange(first...)
+        selectedCut = nil
+        markEdited()
+    }
+
     func removeSelectedCut() {
         if let selectedCut { removeCut(selectedCut) }
     }

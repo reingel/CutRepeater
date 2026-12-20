@@ -75,11 +75,22 @@ struct TimelineView: View {
         }
         .frame(width: layout.rowWidth, alignment: .leading)
         .overlay {
-            // Right-click (or ⌃-click) on a boundary: select it and offer to delete it.
+            // Right-click (or ⌃-click): on a boundary, select it and offer to delete it; anywhere,
+            // offer to delete every boundary after the playhead.
             ContextMenuCatcher { p in
-                guard let c = cutNear(p, layout) else { return nil }
-                model.selectedCut = c
-                return [(tr("구분선 삭제", "Delete Boundary"), { model.removeCut(c) })]
+                var items: [(String, () -> Void)] = []
+                if let c = cutNear(p, layout) {
+                    model.selectedCut = c
+                    items.append((tr("구분선 삭제", "Delete Boundary"), { model.removeCut(c) }))
+                }
+                let t = model.playback.currentTime + 0.01  // a boundary at the playhead stays
+                let after = model.cuts.count - (model.cuts.firstIndex(where: { $0 > t }) ?? model.cuts.count)
+                if after > 0 {
+                    items.append((tr("재생 위치(\(formatTime(t))) 이후 구분선 모두 삭제 (\(after)개)",
+                                     "Delete All \(after) Boundaries After the Playhead (\(formatTime(t)))"),
+                                  { Self.confirmRemoving(after, at: t, model: model) }))
+                }
+                return items
             }
         }
         .contentShape(Rectangle())
@@ -156,6 +167,18 @@ struct TimelineView: View {
     }
 
     // MARK: Gestures
+
+    @MainActor
+    private static func confirmRemoving(_ count: Int, at time: Double, model: ProjectModel) {
+        let alert = NSAlert()
+        alert.messageText = tr("구분선 \(count)개를 삭제할까요?", "Delete \(count) boundaries?")
+        alert.informativeText = tr("\(formatTime(time)) 이후가 한 문장이 됩니다. 되돌릴 수 없습니다.",
+                                   "Everything after \(formatTime(time)) becomes one sentence. This can't be undone.")
+        alert.addButton(withTitle: tr("삭제", "Delete"))
+        alert.addButton(withTitle: tr("취소", "Cancel"))
+        alert.buttons[0].hasDestructiveAction = true
+        if alert.runModal() == .alertFirstButtonReturn { model.removeCuts(after: time) }
+    }
 
     private func dragGesture(_ layout: Layout) -> some Gesture {
         DragGesture(minimumDistance: 0)
