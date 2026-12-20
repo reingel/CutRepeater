@@ -25,7 +25,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - 반복재생은 출력 장치 지연만큼 구분선보다 일찍 멈춘다([AudioOutput.swift](Sources/CutRepeater/AudioOutput.swift), CoreAudio 지연+안전 여유+버퍼, 0~0.4초, 블루투스 약 0.17초). 이미 보낸 소리는 멈춘 뒤에도 나오므로, 그대로 멈추면 다음 문장 첫소리가 들린다. 문장 시작 위치는 그대로다. `CUTREPEATER_STOP_LEAD=<초>`로 시험할 수 있다.
 - 문장 이동(↑↓·A/D·K/J, LangRepeater처럼 J=다음, K=이전)과 S는 바로 재생한다. ⇧+←/→ 구분선 이동은 그 구분선을 선택하고 정지한다(구분선 수정용).
 - 같은 이름의 .srt 파일이 있으면 불러와 영상 영역에 자막을 표시한다(mp3는 파형 아래, V 키로 보이기/숨기기).
-- 왼쪽 패널 아래는 문장 목록이다(`SubtitleList`, ContentView). 문장마다 `sentenceTexts`를 LangRepeater처럼 가려서 보여 준다(`SubtitleMask`: 첫·끝 단어만, 나머지는 글자마다 `_`, `.,;:?!-'’`는 보임, 띄어쓰기 없는 언어는 첫·끝 글자). V가 켜져 있으면 현재 문장만 가림 없이 보이고, 현재 문장을 가운데로 스크롤한다. 줄을 누르면 그 문장을 재생한다. 단축키 도움말은 메뉴의 도움말 → 키보드 단축키(⇧⌘/, `HelpView` 창)로 옮겼다.
+- 왼쪽 패널 아래는 문장 목록이다(`SubtitleList`, ContentView). 문장마다 `sentenceTexts`를 LangRepeater처럼 가려서 보여 준다(`SubtitleMask`: 첫·끝 단어만, 나머지는 글자마다 `_`, `.,;:?!-'’`는 보임, 띄어쓰기 없는 언어는 첫·끝 글자). V가 켜져 있으면 모든 문장이 가림 없이 보이고, 현재 문장을 가운데로 스크롤한다. 줄을 누르면 그 문장을 재생한다. 단축키 도움말은 메뉴의 도움말 → 키보드 단축키(⇧⌘/, `HelpView` 창)로 옮겼다.
 - 화면 자막은 구분선을 따른다(`ProjectModel.sentenceTexts`). 자막 단어(YouTube json3·Whisper는 단어 시각, .srt는 줄 시각을 글자 수로 나눈 추정, `Subtitles.timedWords`)를 중심 시각이 들어가는 문장에 모은다. 구분선이 바뀔 때마다 다시 만들고, 현재 문장(`playback.currentSegment`)의 것을 보여 주므로 정지 중이나 쉼에서도 보인다. 구분선이 아직 없을 때만 재생 시각의 cue(`displayCue`)를 쓴다. 구분선을 선택해 편집하는 동안(`selectedCut`)에는 V와 상관없이 구분선 앞 문장의 끝과 뒤 문장의 시작을 두 줄로 보여 준다(`selectedCutContext`). 자동 분리(Split)는 여전히 문장 cue(`subtitles`)의 경계를 쓴다.
 - .srt가 있으면 자막 경계를 참고해 구분선을 추가한다(근처 쉼에 맞춤, 자막 안의 쉼 구분선은 제거).
 - 마지막 재생 위치를 저장하고 열 때 복원한다.

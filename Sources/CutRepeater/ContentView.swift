@@ -579,7 +579,7 @@ private struct SubtitleList: View {
                 Text(tr("문장 목록", "Sentences")).font(.callout.weight(.medium))
                 Spacer()
                 if model.subtitles != nil {
-                    Text(model.showSubtitles ? tr("V: 현재 문장 보임", "V: current shown") : tr("V: 모두 가림", "V: all masked"))
+                    Text(model.showSubtitles ? tr("V: 모두 보임", "V: all shown") : tr("V: 모두 가림", "V: all masked"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -612,7 +612,7 @@ private struct SubtitleList: View {
                     ForEach(texts.indices, id: \.self) { i in
                         let text = texts[i]
                         SubtitleRow(number: i + 1,
-                                    text: text.isEmpty ? "—" : (i == current && reveal ? text : SubtitleMask.masked(text, separator: separator)),
+                                    text: text.isEmpty ? "—" : (reveal ? text : SubtitleMask.masked(text, separator: separator)),
                                     isCurrent: i == current,
                                     isBookmarked: model.bookmarked.indices.contains(i) && model.bookmarked[i],
                                     isSkipped: model.skipped.indices.contains(i) && model.skipped[i])

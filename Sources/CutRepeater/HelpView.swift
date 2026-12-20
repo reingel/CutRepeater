@@ -51,7 +51,7 @@ struct HelpView: View {
             ("S", tr("현재 문장 처음부터 재생", "Replay the current sentence")),
             ("↑ / ↓, A / D, K / J", tr("이전 / 다음 문장 재생", "Play the previous / next sentence")),
             (tr("번호 클릭", "Click number"), tr("그 문장 재생", "Play that sentence")),
-            ("V", tr("자막 보기 / 숨기기 (왼쪽 자막 목록의 현재 문장도 가림 없이)", "Show / hide subtitles (also the current sentence in the subtitle list, unmasked)")),
+            ("V", tr("자막 보기 / 숨기기 (왼쪽 문장 목록도 모두 가림 없이)", "Show / hide subtitles (the sentence list too, all unmasked)")),
             ("X", tr("현재 문장 미재생 표시 / 해제 (반복 재생의 ↑↓·A/D가 건너뜀)", "Mark / unmark the sentence as skipped (↑↓, A/D pass it in repeat mode)")),
             ("B", tr("현재 문장 북마크 / 해제 (녹색으로 표시)", "Bookmark / unbookmark the sentence (tinted green)")),
             ("Tab / ⇧Tab", tr("다음 / 이전 북마크 문장 재생 (끝에서 처음으로 돌아감)", "Play the next / previous bookmarked sentence (wraps around)")),
