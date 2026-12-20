@@ -11,14 +11,19 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
 - 열기: mp4, mp3를 불러온다.
 - YouTube 열기(⌘U, 링크 끌어다 놓기도 가능): 내려받지 않고 스트림으로 바로 재생한다. yt-dlp로 HLS 주소를 얻어 AVPlayer로 재생하고, 실패하면 H.264+AAC 스트림을 합친 composition으로 대신한다. 파형은 ffmpeg가 오디오 스트림을 파이프로 읽어 만들고, 타임라인 썸네일은 YouTube storyboard 이미지를 잘라 쓴다. 스트림 URL이 만료되어 재생이 실패하면 다시 해석해 이어서 재생한다.
 - YouTube 자막: 말하는 언어의 수동 자막을, 없으면 자동 자막(`<lang>-orig`)을 json3로 받아 문장 단위로 다시 나눈다([SentenceSegmenter.swift](Sources/CutRepeater/SentenceSegmenter.swift)). 문장 부호에서 끊고, 너무 긴 문장은 쉼표·쉼에서 나누고, 짧은 조각은 이웃과 합친다. 이 문장 자막의 경계로 구분선을 만든다. 로컬 .srt는 문장 재구성 없이 줄 단위 그대로 쓴다.
-- 자막이 없거나 자동 자막에 문장 부호가 거의 없으면 faster-whisper(small)로 백그라운드 받아쓰기를 한다. 끝나면 자막과 구분선을 새로 만든다(손으로 고친 구분선이 있으면 Split을 기다린다). 사이드 패널의 "Whisper로 받아쓰기"로 직접 실행할 수도 있다.
+- 띄어쓰기 없는 언어(ja·zh·th)는 `NLTokenizer`로 단어 경계를 구해, 단어 중간(자동 자막·Whisper 조각 사이)에서 끊지 않는다(`SentenceSegmenter.hints`). 일본어는 형태소 단위라서 조사·조동사·접미사(た, ちゃん, ます…) 앞과 お·ご 뒤도 끊지 않는다. 문장 부호가 거의 없으면 문장 끝말(ます·です·ね·よ… 강, の·か·た… 약) 뒤에 짧은 쉼(강 0.15초, 약 0.35초)이 있을 때 문장을 끝낸다. Whisper는 일본어·중국어에 문장 부호가 있는 `initial_prompt`를 주어 。？！를 찍게 한다(`WhisperService.punctuationPrompts`, 결과 json의 `prompted`가 없는 예전 일본어·중국어 받아쓰기는 다시 받아쓴다).
+- 자막이 없거나 자동 자막에 문장 부호가 거의 없으면 faster-whisper(small)로 백그라운드 받아쓰기를 한다. 끝나면 자막과 구분선을 새로 만든다(손으로 고친 구분선이 있으면 Split을 기다린다). 사이드 패널의 "Whisper로 받아쓰기"로 직접 실행할 수도 있다. Whisper 자막일 때는 "Whisper로 다시 받아쓰기"(확인 창, `startWhisper(again:)`)가 캐시를 무시하고 새로 받아쓴다. 결과는 끝날 때 바꿔 쓰므로 취소(`cancelWhisper`)하면 예전 받아쓰기가 남는다.
+- 문장 나누기 설정(슬라이더·자막 경계 체크)은 메뉴의 설정…(⌘,, [SettingsView.swift](Sources/CutRepeater/SettingsView.swift))에 있다. 바꾸면 `ProjectModel.autoSplit()`이 다시 나눈다.
 - 팟캐스트(Apple Podcasts 링크, ⌘U·끌어다 놓기): 에피소드 링크(`?i=<에피소드 ID>`)는 yt-dlp(`apple:podcasts`)로 오디오 주소·제목·길이를 얻고, 한 번 내려받아 `Podcasts/<에피소드 ID>/audio.<확장자>`와 `episode.json`으로 보관한다([PodcastService.swift](Sources/CutRepeater/PodcastService.swift)). 팟캐스트 서버가 요청·클라이언트마다 광고를 달리 끼워 길이가 달라지므로(The Daily: curl 1701초, ffmpeg 1822초) 스트리밍하지 않는다. 프로그램 링크(`id<프로그램>`만)는 iTunes Lookup API(`entity=podcastEpisode`)로 에피소드 목록을 보여 준다(에피소드 ID로 Lookup하면 결과가 없다). 자막이 없으므로 Whisper를 자동으로 돌린다.
+- 재생 목록(메뉴 "재생 목록", ⇧⌘L 창 [PlaylistView.swift](Sources/CutRepeater/PlaylistView.swift)): 이름 붙인 목록 여러 개를 UserDefaults `playlists`(JSON), 쓰는 목록을 `activePlaylist`에 둔다([PlaylistStore.swift](Sources/CutRepeater/PlaylistStore.swift)). 연속 재생은 항목이 끝나면(`PlaybackController.onReachEnd`) 다음 항목을 열어 처음부터 재생하고, 반복 재생은 `goToSegment(offset:)`가 첫·끝 문장을 넘어가면 이전 항목의 마지막 문장 / 다음 항목의 첫 문장을 연다(`openPlaylistNeighbour`, `playWhenReady`). 목록에서 연 항목은 지금 재생 모드를 이어 간다(`playlistMode`, 사이드카의 모드 대신). 학습 키(Space·화살표 등)는 메인 창에서만 받는다(`MainWindowReporter`), 다른 창의 목록·텍스트를 방해하지 않도록.
 - 최근 항목 열기: 파일 메뉴와 첫 화면에 파일·YouTube 영상·팟캐스트를 최근 순으로 15개까지 보여준다(UserDefaults `recentMedia`).
 - mp4의 경우 재생영상과 타임라인, mp3는 타임라인(음성파형)을 보여준다. 영상 위에서 마우스 포인터가 5초 동안 멈춰 있으면 포인터를 감추고, 움직이면 다시 보인다(`hidesIdleCursor`).
-- 문장단위로 구분하고 구분선을 나타낸다.
+- 문장단위로 구분하고 구분선을 나타낸다. T로 타임라인을 숨기고 보인다(UserDefaults `showTimeline`).
+- 타임라인 우클릭 메뉴 "재생 위치 이후 구분선 모두 삭제"(`removeCuts(after:)`, 확인 창): 음악 영상을 노래 단위로 나눌 때 쓴다. 합쳐진 문장은 북마크는 하나라도 있으면, X는 모두 X였을 때만 남는다.
 - 재생커서와 구분선 이동 가능(VideoCutter 참조)
 - 연속재생(구분선 무시), 반복재생(구분선을 만나면 이전 구분선으로 이동 후 정지) 모드
-- 문장 이동(↑↓·A/D)과 S는 바로 재생한다. ⇧+←/→ 구분선 이동은 그 구분선을 선택하고 정지한다(구분선 수정용).
+- 반복재생은 출력 장치 지연만큼 구분선보다 일찍 멈춘다([AudioOutput.swift](Sources/CutRepeater/AudioOutput.swift), CoreAudio 지연+안전 여유+버퍼, 0~0.4초, 블루투스 약 0.17초). 이미 보낸 소리는 멈춘 뒤에도 나오므로, 그대로 멈추면 다음 문장 첫소리가 들린다. 문장 시작 위치는 그대로다. `CUTREPEATER_STOP_LEAD=<초>`로 시험할 수 있다.
+- 문장 이동(↑↓·A/D·K/J, LangRepeater처럼 J=다음, K=이전)과 S는 바로 재생한다. ⇧+←/→ 구분선 이동은 그 구분선을 선택하고 정지한다(구분선 수정용).
 - 같은 이름의 .srt 파일이 있으면 불러와 영상 영역에 자막을 표시한다(mp3는 파형 아래, V 키로 보이기/숨기기).
 - 왼쪽 패널 아래는 문장 목록이다(`SubtitleList`, ContentView). 문장마다 `sentenceTexts`를 LangRepeater처럼 가려서 보여 준다(`SubtitleMask`: 첫·끝 단어만, 나머지는 글자마다 `_`, `.,;:?!-'’`는 보임, 띄어쓰기 없는 언어는 첫·끝 글자). V가 켜져 있으면 현재 문장만 가림 없이 보이고, 현재 문장을 가운데로 스크롤한다. 줄을 누르면 그 문장을 재생한다. 단축키 도움말은 메뉴의 도움말 → 키보드 단축키(⇧⌘/, `HelpView` 창)로 옮겼다.
 - 화면 자막은 구분선을 따른다(`ProjectModel.sentenceTexts`). 자막 단어(YouTube json3·Whisper는 단어 시각, .srt는 줄 시각을 글자 수로 나눈 추정, `Subtitles.timedWords`)를 중심 시각이 들어가는 문장에 모은다. 구분선이 바뀔 때마다 다시 만들고, 현재 문장(`playback.currentSegment`)의 것을 보여 주므로 정지 중이나 쉼에서도 보인다. 구분선이 아직 없을 때만 재생 시각의 cue(`displayCue`)를 쓴다. 구분선을 선택해 편집하는 동안(`selectedCut`)에는 V와 상관없이 구분선 앞 문장의 끝과 뒤 문장의 시작을 두 줄로 보여 준다(`selectedCutContext`). 자동 분리(Split)는 여전히 문장 cue(`subtitles`)의 경계를 쓴다.
@@ -45,6 +50,7 @@ mp4, mp3를 로딩하여 문장 구조로 나누고 반복재생하여 어학학
   - `CUTREPEATER_NAV=1,-1`: 그다음 1초 간격으로 ↓, ↑ 이동을 하고 도착한 문장 번호를 출력한다
   - `CUTREPEATER_DEBUG=1`: 반복 모드가 멈출 때 시각, 현재 문장이 바뀔 때 시각, 타임라인이 자동 스크롤할 때 대상 줄을 출력한다
   - `CUTREPEATER_REMOTE=1`: 아이폰 리모컨 서버를 켠다. `CUTREPEATER_REMOTE_PORT`로 포트를 바꿀 수 있다(실행 중인 앱과 함께 시험할 때). 확인: `curl -X POST "localhost:8765/cmd/next?t=$(defaults read local.cutrepeater remoteToken)"`(play / prev / next / replay / mode / subs / bookmark), 상태: `GET /state?t=…`
+  - `CUTREPEATER_PLAYLIST_WINDOW=1`: 재생 목록 창을 함께 연다(화면 확인용)
   - `CUTREPEATER_ZOOM=3`: 타임라인 확대 단계(1~4)
   - `CUTREPEATER_SCROLLTEST=1`: 타임라인을 첫 줄부터 끝 줄까지 한 줄씩 스크롤하고 걸린 시간(ms/줄)을 출력한 뒤 종료한다(성능 측정)
 - 파형 분석(`Envelope`)은 `~/Library/Caches/CutRepeater/Envelopes/`에 캐시한다([EnvelopeCache.swift](Sources/CutRepeater/EnvelopeCache.swift)). 키는 YouTube면 `yt-<영상 ID>`, 팟캐스트면 `pod-<에피소드 ID>`, 파일이면 경로·크기·수정 시각의 SHA-256이다. 1 GB를 넘으면 오래 안 쓴 것부터 지운다. 분석 방식(샘플레이트·hop·스케일)을 바꾸면 `EnvelopeCache.version`을 올린다. `CUTREPEATER_NO_ENVELOPE_CACHE=1`로 끄고, `--selftest <…> --cache-check`로 캐시와 새 분석이 같은지 확인한다. 파일 메뉴 "파형 캐시 지우기"로 비운다.
