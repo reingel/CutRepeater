@@ -428,8 +428,8 @@ struct ContentView: View {
         guard !mods.contains(.command), !mods.contains(.option), !shift else { return false }
         switch keyCode {
         case 49: model.playback.togglePlay()                    // space
-        case 126, 0: model.goToSegment(offset: -1)              // up, A
-        case 125, 2: model.goToSegment(offset: 1)               // down, D
+        case 126, 0, 40: model.goToSegment(offset: -1)          // up, A, K
+        case 125, 2, 38: model.goToSegment(offset: 1)           // down, D, J
         case 1: model.replaySegment()                           // S
         case 46: model.repeatMode.toggle()                      // M
         case 18: model.repeatMode = false                       // 1
