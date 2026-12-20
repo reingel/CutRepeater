@@ -26,20 +26,46 @@ enum WhisperService {
         dir.appendingPathComponent("whisper.\(model).json")
     }
 
-    /// Words from an earlier transcription in `dir`, if there is one.
+    /// Whisper copies the style of the text before it. Japanese and Chinese otherwise come out with
+    /// few sentence marks (。？！), which leaves nothing to split sentences at; a short punctuated
+    /// prompt in the language makes it write them.
+    static let punctuationPrompts: [String: String] = [
+        "ja": "こんにちは。今日はいい天気ですね。そうですか？はい、そうです！",
+        "zh": "你好。今天天气很好。是吗？是的，没错！",
+    ]
+
+    private static func json(_ dir: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: outputURL(dir)) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    /// Words from an earlier transcription in `dir`, if there is one. A Japanese or Chinese one made
+    /// before the punctuation prompt counts as none, so it is transcribed again.
     static func cached(_ dir: URL) -> [TimedWord]? {
         guard let data = try? Data(contentsOf: outputURL(dir)) else { return nil }
+        if let json = json(dir), let language = json["language"] as? String,
+           punctuationPrompts[language] != nil, json["prompted"] as? Bool != true { return nil }
         let words = SentenceSegmenter.parseWhisper(data)
         return words.isEmpty ? nil : words
+    }
+
+    /// The language Whisper detected (or was given) for the transcription in `dir`.
+    static func language(_ dir: URL) -> String? {
+        json(dir)?["language"] as? String
     }
 
     private static let script = #"""
 import json, os, sys
 from faster_whisper import WhisperModel
 
-wav, out, model, lang = sys.argv[1:5]
+wav, out, model, lang, prompts = sys.argv[1:6]
+prompts = json.loads(prompts)
 m = WhisperModel(model, device="auto", compute_type="int8")
-segments, info = m.transcribe(wav, language=lang or None, word_timestamps=True, vad_filter=True)
+opts = dict(word_timestamps=True, vad_filter=True)
+segments, info = m.transcribe(wav, language=lang or None, initial_prompt=prompts.get(lang), **opts)
+if not lang and info.language in prompts:
+    # Detected now (segments are lazy, so nothing was transcribed yet): start again with its prompt.
+    segments, info = m.transcribe(wav, language=info.language, initial_prompt=prompts[info.language], **opts)
 print("L %s %.2f" % (info.language, info.duration), flush=True)
 words = []
 for s in segments:
@@ -48,7 +74,8 @@ for s in segments:
     print("P %.2f" % s.end, flush=True)
 tmp = out + ".tmp"
 with open(tmp, "w", encoding="utf-8") as f:
-    json.dump({"language": info.language, "model": model, "words": words}, f, ensure_ascii=False)
+    json.dump({"language": info.language, "model": model, "prompted": info.language in prompts,
+               "words": words}, f, ensure_ascii=False)
 os.replace(tmp, out)
 """#
 
@@ -88,10 +115,11 @@ os.replace(tmp, out)
         }
 
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        let prompts = String(decoding: try JSONSerialization.data(withJSONObject: punctuationPrompts), as: UTF8.self)
         onProgress(tr("받아쓰기", "Transcribing"), 0)
         // nice: transcription runs in the background while the user keeps studying.
         _ = try await FFmpeg.run("/usr/bin/nice", ["-n", "10", python, scriptURL.path, wav.path,
-                                                   outputURL(dir).path, model, language ?? ""],
+                                                   outputURL(dir).path, model, language ?? "", prompts],
                                  onStdoutLine: { line in
                                      if line.hasPrefix("P "), let t = Double(line.dropFirst(2)), duration > 0 {
                                          onProgress(tr("받아쓰기", "Transcribing"), min(1, t / duration))

@@ -350,7 +350,10 @@ final class ProjectModel {
             restoring = false
             // Podcasts have no captions: an earlier Whisper transcript, or a new one in the background.
             let transcript = WhisperService.cached(MediaSource.podcastDir(episode))
-            if let transcript { setSubtitles(transcript, tag: WhisperService.sourceTag) }
+            if let transcript {
+                captionLanguage = WhisperService.language(MediaSource.podcastDir(episode))
+                setSubtitles(transcript, tag: WhisperService.sourceTag)
+            }
 
             progress = nil
             let env = try await loadEnvelope(source, label: tr("파형 분석 중", "Analyzing the waveform")) { report in
@@ -530,6 +533,7 @@ final class ProjectModel {
             return
         }
         if let cached = WhisperService.cached(dir) {
+            if captionLanguage == nil { captionLanguage = WhisperService.language(dir) }
             applyWhisper(cached)
             return
         }
@@ -550,6 +554,7 @@ final class ProjectModel {
                     language: language, onProgress: report)
                 guard let self, !Task.isCancelled, self.source == source else { return }
                 self.finishWhisper()
+                if self.captionLanguage == nil { self.captionLanguage = WhisperService.language(dir) }
                 self.applyWhisper(words)
             } catch {
                 guard let self, !Task.isCancelled, self.source == source else { return }

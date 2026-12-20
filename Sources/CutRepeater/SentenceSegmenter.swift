@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// A word (or a few words) with when it is spoken.
 struct TimedWord: Sendable, Equatable {
@@ -147,6 +148,73 @@ enum SentenceSegmenter {
         return ["ja", "zh", "th"].contains(YouTubeService.baseLanguage(language))
     }
 
+    // MARK: Languages without spaces
+
+    /// How strongly the text before a gap reads as the end of a Japanese sentence.
+    enum Ending: Int { case none, weak, strong }
+
+    /// Endings that close a spoken Japanese sentence: polite forms and sentence-final particles
+    /// (strong), and forms that end sentences in casual speech but also come mid-sentence (weak).
+    private static let strongEndings = [
+        "ます", "ました", "ません", "ましょう", "です", "でした", "でしょう", "でしょ", "ください", "だろう",
+        "じゃない", "じゃん", "っけ", "かな", "かしら", "よね", "ね", "よ", "わ", "ぞ", "ぜ", "なあ",
+    ]
+    private static let weakEndings = ["の", "か", "な", "さ", "だ", "た", "て", "い", "る", "ん"]
+    /// The tokenizer gives morphemes (失礼|し|まし|た, お|ばあ|ちゃん): no sentence starts with a
+    /// particle, an auxiliary or a suffix, nor ends with an honorific prefix.
+    private static let neverStarts: Set<String> = [
+        "た", "だ", "て", "で", "ん", "っ", "う", "よう", "ます", "まし", "ませ", "ましょ", "です", "でし", "でしょ",
+        "ない", "なかっ", "なく", "ず", "れ", "られ", "せ", "させ", "たい", "たら", "ば", "ちゃん", "さん", "くん",
+        "君", "様", "たち", "達", "を", "が", "に", "は", "の", "と", "も", "へ", "や", "か", "から", "まで", "より",
+        "ね", "よ", "わ", "ぞ", "ぜ", "さ", "な", "し", "けど", "けれど", "って", "ちゃ", "じゃ",
+    ]
+    private static let neverEnds: Set<String> = ["お", "ご", "御"]
+
+    /// Per gap (after word i) in words written without spaces: whether it falls inside a word
+    /// (Whisper and automatic captions cut words into arbitrary pieces), and, for Japanese, whether
+    /// the text before it ends like a sentence.
+    struct Hints {
+        var insideWord: [Bool]
+        var ending: [Ending]
+    }
+
+    static func hints(_ words: [TimedWord], language: String?) -> Hints? {
+        guard joinsWithoutSpaces(language), let language else { return nil }
+        let base = YouTubeService.baseLanguage(language)
+        let text = words.map(\.text).joined()
+        // Word boundaries, as UTF-16 offsets.
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = text
+        tokenizer.setLanguage(NLLanguage(rawValue: base))
+        var startsAt: [Int: String] = [:], endsAt: [Int: String] = [:]
+        tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+            startsAt[range.lowerBound.utf16Offset(in: text)] = String(text[range])
+            endsAt[range.upperBound.utf16Offset(in: text)] = String(text[range])
+            return true
+        }
+        var insideWord: [Bool] = [], ending: [Ending] = []
+        var offset = 0, before = ""
+        for (i, w) in words.enumerated() {
+            offset += w.text.utf16.count
+            before = String((before + w.text).suffix(6))
+            let next = i + 1 < words.count ? words[i + 1].text.first : nil
+            // Punctuation on either side is always a boundary, whatever the tokenizer says.
+            let marked = (w.text.last.map { !$0.isLetter && !$0.isNumber } ?? true)
+                || (next.map { !$0.isLetter && !$0.isNumber } ?? true)
+            var inside = !marked && startsAt[offset] == nil && endsAt[offset] == nil
+            if !marked, base == "ja" {
+                inside = inside || startsAt[offset].map(neverStarts.contains) == true
+                    || endsAt[offset].map(neverEnds.contains) == true
+            }
+            insideWord.append(inside)
+            guard base == "ja" else { ending.append(.none); continue }
+            let bare = String(before.reversed().drop { !$0.isLetter }.reversed())
+            ending.append(strongEndings.contains { bare.hasSuffix($0) } ? .strong
+                          : weakEndings.contains { bare.hasSuffix($0) } ? .weak : .none)
+        }
+        return Hints(insideWord: insideWord, ending: ending)
+    }
+
     /// Groups words into sentences: split at sentence punctuation (and at long pauses), then split
     /// what is still longer than `maxSentence` at the best clause break or pause, and join pieces
     /// shorter than `minSentence` to the neighbour they are closest to.
@@ -159,6 +227,19 @@ enum SentenceSegmenter {
         func gap(after i: Int) -> Double {
             i + 1 < words.count ? words[i + 1].start - words[i].end : .infinity
         }
+        let hints = hints(words, language: language)
+        func insideWord(_ i: Int) -> Bool { hints?.insideWord[i] ?? false }
+        func ending(_ i: Int) -> Ending { hints?.ending[i] ?? .none }
+        /// Unpunctuated Japanese: a sentence-final ending followed by a short pause (a turn in a
+        /// conversation, a breath) closes the sentence.
+        func endsBySpeech(_ i: Int) -> Bool {
+            guard sparse, !insideWord(i) else { return false }
+            switch ending(i) {
+            case .strong: return gap(after: i) >= 0.15
+            case .weak: return gap(after: i) >= 0.35
+            case .none: return false
+            }
+        }
 
         // 1. Hard breaks.
         var groups: [Range<Int>] = []
@@ -166,7 +247,8 @@ enum SentenceSegmenter {
         for i in words.indices {
             // Unpunctuated manual subtitles (lyrics, some fansubs): each line is a phrase.
             let lineBreak = sparse && words[i].endsLine
-            if i == words.count - 1 || endsSentence(words[i].text) || gap(after: i) >= pauseBreak || lineBreak {
+            if i == words.count - 1 || endsSentence(words[i].text) || lineBreak || endsBySpeech(i)
+                || (gap(after: i) >= pauseBreak && (!insideWord(i) || gap(after: i) >= 2)) {
                 groups.append(first..<(i + 1))
                 first = i + 1
             }
@@ -187,6 +269,12 @@ enum SentenceSegmenter {
                 var score = min(gap(after: i), 1.0)
                 if endsClause(words[i].text) { score += 0.5 }
                 if words[i].endsLine { score += 0.3 }
+                switch ending(i) {
+                case .strong: score += 0.7
+                case .weak: score += 0.3
+                case .none: break
+                }
+                if insideWord(i) { score -= 3 }
                 score -= 0.6 * abs(words[i].end - mid) / total
                 if !balanced { score -= 2 }
                 if best == nil || score > best!.score { best = (score, i) }
