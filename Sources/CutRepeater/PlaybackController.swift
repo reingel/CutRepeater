@@ -39,6 +39,9 @@ final class PlaybackController {
     @ObservationIgnored private var boundaryObserver: Any?
     /// The boundary repeat mode will stop at, while playing.
     @ObservationIgnored private var stopAt: Double?
+    /// When the player is paused for `stopAt`: the output device's latency before it
+    /// (`AudioOutput`), since what is already sent still plays after the pause.
+    @ObservationIgnored private var stopFireAt: Double?
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var pendingSeek: Double?
     @ObservationIgnored private var movingTask: Task<Void, Never>?
@@ -83,7 +86,7 @@ final class PlaybackController {
                 if self.player.rate != 0 { self.currentTime = time.seconds }
                 self.isPlaying = self.player.rate != 0
                 // Backstop in case the boundary observer did not fire.
-                if let stop = self.stopAt, self.isPlaying, time.seconds >= stop + 0.05 { self.reachedStop() }
+                if let fire = self.stopFireAt, self.isPlaying, time.seconds >= fire + 0.05 { self.reachedStop() }
                 if self.isPlaying, abs(time.seconds - self.lastReported) >= 5 { self.reportPosition() }
             }
         }
@@ -248,8 +251,11 @@ final class PlaybackController {
         // A boundary just behind or at the playhead is the start of this sentence, not its end.
         guard let next = cuts.first(where: { $0 > now + 0.02 }) else { return }  // last one ends at the file end
         stopAt = next
+        // Pause early by the output latency (Bluetooth ~170 ms), but not before the playhead.
+        let fire = max(next - AudioOutput.latency(), now + 0.02)
+        stopFireAt = fire
         boundaryObserver = player.addBoundaryTimeObserver(
-            forTimes: [NSValue(time: CMTime(seconds: next, preferredTimescale: 90_000))], queue: .main
+            forTimes: [NSValue(time: CMTime(seconds: fire, preferredTimescale: 90_000))], queue: .main
         ) { [weak self] in
             MainActor.assumeIsolated { self?.reachedStop() }
         }
@@ -259,6 +265,7 @@ final class PlaybackController {
         if let boundaryObserver { player.removeTimeObserver(boundaryObserver) }
         boundaryObserver = nil
         stopAt = nil
+        stopFireAt = nil
     }
 
     private func reportPosition() {
@@ -270,8 +277,8 @@ final class PlaybackController {
         guard repeatMode, isPlaying, let stop = stopAt else { return }
         let start = cuts.last(where: { $0 < stop - 0.001 }) ?? 0
         if ProcessInfo.processInfo.environment["CUTREPEATER_DEBUG"] != nil {  // dev
-            print(String(format: "repeat stop: boundary %.3f, player at %.3f, back to %.3f",
-                         stop, player.currentTime().seconds, start))
+            print(String(format: "repeat stop: boundary %.3f, paused at %.3f (lead %.3f), back to %.3f",
+                         stop, player.currentTime().seconds, stop - (stopFireAt ?? stop), start))
             fflush(stdout)
         }
         player.pause()
