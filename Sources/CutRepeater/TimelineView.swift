@@ -83,6 +83,16 @@ struct TimelineView: View {
                     model.selectedCut = c
                     items.append((tr("구분선 삭제", "Delete Boundary"), { model.removeCut(c) }))
                 }
+                // The sentence under the pointer: X mark and bookmark (as X / B do at the playhead).
+                let i = model.segmentIndex(at: locate(p, layout).time)
+                if model.skipped.indices.contains(i), model.bookmarked.indices.contains(i) {
+                    items.append((model.skipped[i] ? tr("\(i + 1)번 문장 미재생 표시 해제 (X)", "Unmark Sentence \(i + 1) as Skipped (X)")
+                                                   : tr("\(i + 1)번 문장 미재생 표시 (X)", "Mark Sentence \(i + 1) as Skipped (X)"),
+                                  { model.toggleSkip(i) }))
+                    items.append((model.bookmarked[i] ? tr("\(i + 1)번 문장 북마크 해제 (B)", "Remove Bookmark from Sentence \(i + 1) (B)")
+                                                      : tr("\(i + 1)번 문장 북마크 (B)", "Bookmark Sentence \(i + 1) (B)"),
+                                  { model.toggleBookmark(i) }))
+                }
                 let t = model.playback.currentTime + 0.01  // a boundary at the playhead stays
                 let after = model.cuts.count - (model.cuts.firstIndex(where: { $0 > t }) ?? model.cuts.count)
                 if after > 0 {
