@@ -32,6 +32,8 @@ final class PlaybackController {
     /// Called when the playhead comes to rest (pause, seek landed, end) and every few seconds
     /// while playing, so the position can be remembered.
     @ObservationIgnored var onPositionChange: (() -> Void)?
+    /// Continuous mode played to the end of the file (the playlist moves on).
+    @ObservationIgnored var onReachEnd: (() -> Void)?
     @ObservationIgnored private var lastReported = 0.0
 
     @ObservationIgnored private var timeObserver: Any?
@@ -119,6 +121,7 @@ final class PlaybackController {
                     self.currentTime = self.duration
                 }
                 self.reportPosition()
+                if !self.repeatMode { self.onReachEnd?() }
             }
         }
         isReady = true

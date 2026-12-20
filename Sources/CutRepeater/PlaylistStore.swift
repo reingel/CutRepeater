@@ -1,0 +1,217 @@
+import Foundation
+import Observation
+
+/// Named lists of files, YouTube videos and podcast episodes to study in order, kept in
+/// UserDefaults `playlists`; the one in use is `activePlaylist`. Continuous mode plays on into the
+/// next item; in repeat mode the sentence keys cross into the neighbouring item (`ProjectModel`).
+@Observable
+@MainActor
+final class PlaylistStore {
+    struct Entry: Codable, Hashable, Identifiable {
+        var id = UUID()
+        /// `MediaSource.persistString`.
+        var source: String
+        var title: String
+
+        var mediaSource: MediaSource? { MediaSource(string: source) }
+    }
+
+    struct Playlist: Codable, Hashable, Identifiable {
+        var id = UUID()
+        var name: String
+        var items: [Entry] = []
+        /// The category it belongs to (English, 日本語, Music…). Every playlist has one, like a file
+        /// in a folder; saved as `language` (older lists without one join the first category).
+        var language: String?
+    }
+
+    static let shared = PlaylistStore()
+    static let key = "playlists"
+    static let activeKey = "activePlaylist"
+    static let languagesKey = "playlistLanguages"
+
+    /// The playlist window's left column (UserDefaults `playlistLanguages`).
+    private(set) var languages: [String] = [] {
+        didSet { UserDefaults.standard.set(languages, forKey: Self.languagesKey) }
+    }
+
+    private(set) var playlists: [Playlist] = []
+    var activeID: UUID {
+        didSet { UserDefaults.standard.set(activeID.uuidString, forKey: Self.activeKey) }
+    }
+
+    private init() {
+        var lists = [Playlist(name: Self.defaultName(1))]
+        if let data = UserDefaults.standard.data(forKey: Self.key),
+           let saved = try? JSONDecoder().decode([Playlist].self, from: data), !saved.isEmpty {
+            lists = saved
+        }
+        let saved = UserDefaults.standard.string(forKey: Self.activeKey).flatMap(UUID.init(uuidString:))
+        // Every playlist sits in a category: there is always one, and lists without one join the first.
+        var categories = UserDefaults.standard.stringArray(forKey: Self.languagesKey) ?? []
+        if categories.isEmpty { categories = [Self.defaultCategory] }
+        for i in lists.indices where !categories.contains(lists[i].language ?? "") {
+            lists[i].language = categories[0]
+        }
+        languages = categories
+        UserDefaults.standard.set(categories, forKey: Self.languagesKey)  // didSet does not run in init
+        playlists = lists
+        activeID = lists.contains { $0.id == saved } ? saved! : lists[0].id
+        save()
+    }
+
+    static var defaultCategory: String { tr("기본", "General") }
+
+    func playlists(in category: String) -> [Playlist] {
+        playlists.filter { $0.language == category }
+    }
+
+    static func defaultName(_ n: Int) -> String { tr("재생 목록 \(n)", "Playlist \(n)") }
+
+    var active: Playlist { playlists.first { $0.id == activeID } ?? playlists[0] }
+    private var activeIndex: Int { playlists.firstIndex { $0.id == activeID } ?? 0 }
+
+    // MARK: Lists
+
+    @discardableResult
+    func create(name: String? = nil, language: String) -> UUID {
+        let list = Playlist(name: name ?? Self.defaultName(playlists.count + 1), language: language)
+        playlists.append(list)
+        activeID = list.id
+        save()
+        return list.id
+    }
+
+    func rename(_ id: UUID, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let i = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[i].name = name
+        save()
+    }
+
+    /// The last list cannot go: it is emptied instead.
+    func delete(_ id: UUID) {
+        guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
+        if playlists.count == 1 {
+            playlists[0].items = []
+        } else {
+            playlists.remove(at: i)
+            if activeID == id { activeID = playlists[min(i, playlists.count - 1)].id }
+        }
+        save()
+    }
+
+    /// Moves entries (from whichever lists hold them) to the end of another list. One whose media
+    /// is in that list already just leaves its old list.
+    func moveEntries(_ ids: Set<UUID>, to target: UUID) {
+        guard let t = playlists.firstIndex(where: { $0.id == target }) else { return }
+        var moving: [Entry] = []
+        for i in playlists.indices where i != t {
+            moving += playlists[i].items.filter { ids.contains($0.id) }
+            playlists[i].items.removeAll { ids.contains($0.id) }
+        }
+        for entry in moving where !playlists[t].items.contains(where: { $0.source == entry.source }) {
+            playlists[t].items.append(entry)
+        }
+        save()
+    }
+
+    func setLanguage(_ id: UUID, to language: String) {
+        guard languages.contains(language), let i = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[i].language = language
+        save()
+    }
+
+    // MARK: Languages
+
+    /// Adds a language; false when the name is empty or taken.
+    @discardableResult
+    func addLanguage(_ name: String) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !languages.contains(name) else { return false }
+        languages.append(name)
+        return true
+    }
+
+    func renameLanguage(_ old: String, to new: String) {
+        let new = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !new.isEmpty, new != old, !languages.contains(new), let i = languages.firstIndex(of: old) else { return }
+        languages[i] = new
+        for j in playlists.indices where playlists[j].language == old { playlists[j].language = new }
+        save()
+    }
+
+    /// Deletes a category with its playlists, like a folder. The last category stays, and if no
+    /// playlist is left an empty one is made in the first remaining category.
+    func deleteLanguage(_ name: String) {
+        guard languages.count > 1, languages.contains(name) else { return }
+        languages.removeAll { $0 == name }
+        playlists.removeAll { $0.language == name }
+        if playlists.isEmpty { playlists = [Playlist(name: Self.defaultName(1), language: languages[0])] }
+        if !playlists.contains(where: { $0.id == activeID }) { activeID = playlists[0].id }
+        save()
+    }
+
+    func moveLanguages(from offsets: IndexSet, to destination: Int) {
+        languages.move(fromOffsets: offsets, toOffset: destination)
+    }
+
+    // MARK: Items (of the active list)
+
+    /// Adds to the end of the active list; false when it is there already.
+    @discardableResult
+    func add(_ source: MediaSource, title: String) -> Bool {
+        let key = source.persistString
+        let i = activeIndex
+        guard !playlists[i].items.contains(where: { $0.source == key }) else { return false }
+        playlists[i].items.append(Entry(source: key, title: title))
+        save()
+        return true
+    }
+
+    func remove(_ ids: Set<UUID>) {
+        playlists[activeIndex].items.removeAll { ids.contains($0.id) }
+        save()
+    }
+
+    func move(from offsets: IndexSet, to destination: Int) {
+        playlists[activeIndex].items.move(fromOffsets: offsets, toOffset: destination)
+        save()
+    }
+
+    /// A link added before it was opened gets its real title once it is opened (in every list).
+    func updateTitle(_ source: MediaSource, title: String) {
+        let key = source.persistString
+        var changed = false
+        for i in playlists.indices {
+            for j in playlists[i].items.indices where playlists[i].items[j].source == key && playlists[i].items[j].title != title {
+                playlists[i].items[j].title = title
+                changed = true
+            }
+        }
+        if changed { save() }
+    }
+
+    /// Where `source` is in the active list.
+    func position(of source: MediaSource?) -> Int? {
+        guard let key = source?.persistString else { return nil }
+        return active.items.firstIndex { $0.source == key }
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(playlists) {
+            UserDefaults.standard.set(data, forKey: Self.key)
+        }
+    }
+}
+
+extension MediaSource {
+    /// Menu / list icon: file, YouTube video or podcast episode.
+    var systemImage: String {
+        switch self {
+        case .youtube: "play.rectangle"
+        case .podcast: "mic"
+        case .file: "doc"
+        }
+    }
+}

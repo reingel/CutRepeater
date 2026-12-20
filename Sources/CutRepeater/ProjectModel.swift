@@ -124,6 +124,7 @@ final class ProjectModel {
     init() {
         playback.onPositionChange = { [weak self] in self?.scheduleSave() }
         playback.onFailure = { [weak self] message in self?.recoverStream(message) }
+        playback.onReachEnd = { [weak self] in self?.openPlaylistNeighbour(offset: 1, start: .first, quiet: true) }
     }
 
     nonisolated static let timelineFrameHeight = 60
@@ -209,6 +210,8 @@ final class ProjectModel {
             return
         }
         flushSave()
+        playWhenReady = nil
+        playlistMode = nil
         mainTask?.cancel()
         cancelWhisper()
         playback.unload()
@@ -393,11 +396,91 @@ final class ProjectModel {
             let resumed = playback.currentTime > 0 ? tr(" \(formatTime(playback.currentTime))부터 이어서 봅니다.", " Continuing from \(formatTime(playback.currentTime)).") : ""
             infoMessage = tr("저장된 문장 구분선 \(cuts.count)개를 불러왔습니다.", "Loaded \(cuts.count) saved boundaries.") + resumed + subtitleNote
         }
+        // Moving through a playlist keeps the mode in use, not each item's saved one.
+        if let mode = playlistMode {
+            playlistMode = nil
+            repeatMode = mode
+        }
+        if let start = playWhenReady, let source {
+            playWhenReady = nil
+            Task { [weak self] in
+                while let self, self.source == source, !self.playback.isReady {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                guard let self, self.source == source else { return }
+                switch start {
+                case .first: self.goToSegment(0)
+                case .last:
+                    // The last sentence repeat mode would play (X sentences are passed over).
+                    let last = (0...self.cuts.count).last { !self.skipped.indices.contains($0) || !self.skipped[$0] } ?? self.cuts.count
+                    self.goToSegment(last)
+                }
+            }
+        }
+    }
+
+    // MARK: Playlist
+
+    enum PlayStart { case first, last }
+    /// After a playlist move: which sentence of the item being opened to play once it is ready.
+    @ObservationIgnored private var playWhenReady: PlayStart?
+    /// The playback mode to keep when an item is opened from the playlist.
+    @ObservationIgnored private var playlistMode: Bool?
+
+    /// Opens a playlist entry; a file that has gone is reported instead.
+    func openPlaylistEntry(_ entry: PlaylistStore.Entry, start: PlayStart? = nil) {
+        guard let source = entry.mediaSource else { return }
+        if source.isMissing {
+            errorMessage = tr("파일을 찾을 수 없습니다: \(entry.source)", "File not found: \(entry.source)")
+            return
+        }
+        let mode = repeatMode
+        open(source)
+        playWhenReady = start
+        playlistMode = mode
+    }
+
+    /// The item after / before the open one in the active playlist (the first item when the open
+    /// one is not in it), playing its first or last sentence. `quiet`: say nothing at the ends
+    /// (an item finishing in continuous mode).
+    @discardableResult
+    func openPlaylistNeighbour(offset: Int, start: PlayStart = .first, quiet: Bool = false) -> Bool {
+        let items = PlaylistStore.shared.active.items
+        guard !items.isEmpty else {
+            if !quiet { infoMessage = tr("재생 목록이 비어 있습니다 (재생 목록 → 현재 항목 추가, ⌘D).", "The playlist is empty (Playlist → Add Current Item, ⌘D).") }
+            return false
+        }
+        let target: Int
+        if let i = PlaylistStore.shared.position(of: source) {
+            target = i + offset
+        } else {
+            if quiet { return false }  // not studying from the playlist
+            target = 0
+        }
+        guard items.indices.contains(target) else {
+            if !quiet {
+                infoMessage = offset > 0 ? tr("재생 목록의 마지막 항목입니다.", "This is the last item in the playlist.")
+                                         : tr("재생 목록의 첫 항목입니다.", "This is the first item in the playlist.")
+            }
+            return false
+        }
+        openPlaylistEntry(items[target], start: start)
+        return true
+    }
+
+    /// Adds the open item to the active playlist.
+    func addCurrentToPlaylist() {
+        guard let source else { return }
+        let list = PlaylistStore.shared.active.name
+        infoMessage = PlaylistStore.shared.add(source, title: displayTitle ?? source.persistString)
+            ? tr("'\(list)'에 추가했습니다.", "Added to '\(list)'.")
+            : tr("이미 '\(list)'에 있습니다.", "Already in '\(list)'.")
     }
 
     private func remember(_ source: MediaSource, title: String) {
         UserDefaults.standard.set(source.persistString, forKey: Self.lastFileKey)
         RecentStore.shared.add(source, title: title)
+        PlaylistStore.shared.updateTitle(source, title: title)
     }
 
     private func loadFrames(_ url: URL, info: MediaInfo) async throws {
@@ -833,6 +916,9 @@ final class ProjectModel {
             let dir = offset > 0 ? 1 : -1
             while (0...cuts.count).contains(target), skipped[target] { target += dir }
             guard (0...cuts.count).contains(target) else {
+                // Past the first / last sentence: on into the neighbouring playlist item.
+                if PlaylistStore.shared.position(of: source) != nil,
+                   openPlaylistNeighbour(offset: dir, start: dir > 0 ? .first : .last, quiet: true) { return }
                 infoMessage = dir > 0 ? tr("뒤에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다).", "No sentence to play after this one (sentences marked X are passed over).")
                                       : tr("앞에 재생할 문장이 없습니다 (X 표시 문장은 건너뜁니다).", "No sentence to play before this one (sentences marked X are passed over).")
                 return

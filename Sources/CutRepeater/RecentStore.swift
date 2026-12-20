@@ -14,13 +14,7 @@ final class RecentStore {
         var mediaSource: MediaSource? { MediaSource(string: source) }
         var isYouTube: Bool { mediaSource?.youtubeID != nil }
         /// Menu / list icon: file, YouTube video or podcast episode.
-        var systemImage: String {
-            switch mediaSource {
-            case .youtube?: "play.rectangle"
-            case .podcast?: "mic"
-            default: "doc"
-            }
-        }
+        var systemImage: String { mediaSource?.systemImage ?? "doc" }
     }
 
     static let shared = RecentStore()

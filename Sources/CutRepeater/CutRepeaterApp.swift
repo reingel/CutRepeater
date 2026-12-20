@@ -45,6 +45,9 @@ struct CutRepeaterApp: App {
                 Divider()
                 Button(tr("파형 캐시 지우기", "Clear Waveform Cache")) { model.clearEnvelopeCache() }
             }
+            CommandMenu(tr("재생 목록", "Playlist")) {
+                PlaylistCommands(model: model)
+            }
             CommandGroup(replacing: .help) {
                 HelpMenuButton()
             }
@@ -54,6 +57,11 @@ struct CutRepeaterApp: App {
             HelpView()
         }
         .defaultSize(width: 480, height: 640)
+
+        Window(tr("재생 목록", "Playlist"), id: PlaylistView.windowID) {
+            PlaylistView(model: model)
+        }
+        .defaultSize(width: 820, height: 520)
 
         Settings {
             SettingsView(model: model)

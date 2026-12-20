@@ -6,6 +6,7 @@ struct ContentView: View {
     @Bindable var model: ProjectModel
     private let recent = RecentStore.shared
     @Bindable private var remote = RemoteServer.shared
+    @Environment(\.openWindow) private var openWindow
     @ViewState private var keyMonitor: Any?
     @ViewState private var wheelMonitor: Any?
 
@@ -30,7 +31,8 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 980, minHeight: 600)
-        .navigationTitle(model.displayTitle ?? "CutRepeater")
+        .background(MainWindowReporter())
+        .navigationTitle(windowTitle)
         .alert(tr("오류", "Error"), isPresented: Binding(get: { model.errorMessage != nil },
                                            set: { if !$0 { model.errorMessage = nil } })) {
             Button(tr("확인", "OK")) { model.errorMessage = nil }
@@ -39,6 +41,9 @@ struct ContentView: View {
         }
         .onAppear {
             installKeyMonitor()
+            if ProcessInfo.processInfo.environment["CUTREPEATER_PLAYLIST_WINDOW"] == "1" {  // dev
+                openWindow(id: PlaylistView.windowID)
+            }
             remote.attach(model)
             // CUTREPEATER_OPEN=<file> opens a file at launch. (A plain path argument would make
             // AppKit treat it as a document and skip creating the main window.)
@@ -109,6 +114,13 @@ struct ContentView: View {
         }
     }
 
+    /// "<playlist> — <title>" while the open item is in the active playlist.
+    private var windowTitle: String {
+        guard let title = model.displayTitle else { return "CutRepeater" }
+        let store = PlaylistStore.shared
+        return store.position(of: model.source) != nil ? "\(store.active.name) — \(title)" : title
+    }
+
     // MARK: Main area
 
     @ViewBuilder
@@ -166,6 +178,11 @@ struct ContentView: View {
     private var sidePanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 8) {
+                PanelButton(title: "Playlist", subtitle: tr("재생 목록", "Study a list in order"), systemImage: "list.bullet",
+                            shortcut: "⇧⌘L") {
+                    openWindow(id: PlaylistView.windowID)
+                }
+
                 // ⌘O / ⌘U live in the File menu (with Open Recent).
                 PanelButton(title: "Open", subtitle: tr("영상·음성 열기", "Open video or audio"), systemImage: "folder", shortcut: "⌘O") {
                     model.chooseFile()
@@ -357,8 +374,11 @@ struct ContentView: View {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let keyCode = event.keyCode
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let window = event.window
             let handled = MainActor.assumeIsolated {
-                Self.handleKey(keyCode: keyCode, flags: flags, model: model)
+                // Other windows (playlist, help, settings) keep their own keys (arrows, space).
+                if let main = MainWindowReporter.window, window !== main { return false }
+                return Self.handleKey(keyCode: keyCode, flags: flags, model: model)
             }
             return handled ? nil : event
         }
@@ -460,6 +480,22 @@ private struct FrameReporter: NSViewRepresentable {
         func report() {
             guard window != nil else { return }
             onChange?(convert(bounds, to: nil))
+        }
+    }
+}
+
+/// Remembers the main window, so the study keys act only there.
+private struct MainWindowReporter: NSViewRepresentable {
+    @MainActor static weak var window: NSWindow?
+
+    func makeNSView(context: Context) -> ReporterView { ReporterView() }
+    func updateNSView(_ view: ReporterView, context: Context) {}
+
+    final class ReporterView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { MainWindowReporter.window = window }
         }
     }
 }
