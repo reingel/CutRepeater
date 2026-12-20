@@ -16,6 +16,8 @@ struct PlaylistView: View {
     @ViewState private var dropRow: String?
     /// Spring-loading: hovering a drag over a category opens it in the middle column.
     @ViewState private var springTask: Task<Void, Never>?
+    /// The Add Link sheet (the ⌘U sheet, adding instead of opening).
+    @ViewState private var addingLink = false
     @Environment(\.dismissWindow) private var dismissWindow
 
     /// The category chosen in the left column, UserDefaults `playlistLanguage`. Always one that
@@ -36,6 +38,14 @@ struct PlaylistView: View {
             NameSheet(title: naming.kind.title, name: naming.name) { name in
                 if let name { commit(naming.kind, name.trimmingCharacters(in: .whitespacesAndNewlines)) }
                 self.naming = nil
+            }
+        }
+        .sheet(isPresented: $addingLink) {
+            LinkOpenSheet(adding: true) { text in
+                addingLink = false
+                if !add(Self.links(in: text)) { NSSound.beep() }  // already in the list
+            } onCancel: {
+                addingLink = false
             }
         }
         .onChange(of: store.activeID) {
@@ -260,7 +270,7 @@ struct PlaylistView: View {
                 Button(tr("열기", "Open")) { open(ids) }.disabled(ids.count != 1)
                 Button(tr("재생 목록에서 빼기", "Remove from Playlist")) { remove(ids) }.disabled(ids.isEmpty)
                 Divider()
-                Button(tr("링크 붙여넣기", "Paste Link")) { pasteLinks() }
+                Button(tr("링크 추가…", "Add Link…")) { askForLinks() }.disabled(!showsActive)
             } primaryAction: { ids in
                 // Double-click / Return: open it and get back to studying.
                 if open(ids) { dismissWindow(id: Self.windowID) }
@@ -347,19 +357,29 @@ struct PlaylistView: View {
     }
 
     /// Links (and file paths) copied as text, one per line, or copied URLs.
+    /// ⌘V: adds the copied links straight away.
     private func pasteLinks() {
         guard showsActive else { NSSound.beep(); return }  // an empty category: no list to paste into
         let board = NSPasteboard.general
         var urls = (board.readObjects(forClasses: [NSURL.self]) as? [URL]) ?? []
-        if let text = board.string(forType: .string) {
-            urls += text.split(whereSeparator: \.isNewline).compactMap { line -> URL? in
-                let s = line.trimmingCharacters(in: .whitespaces)
-                if s.hasPrefix("/") || s.hasPrefix("~") { return URL(fileURLWithPath: (s as NSString).expandingTildeInPath) }
-                return MediaSource(string: s) != nil ? URL(string: s) : nil
-            }
-        }
+        urls += Self.links(in: board.string(forType: .string) ?? "")
         if !add(urls) {
             NSSound.beep()  // nothing usable, or all already listed
+        }
+    }
+
+    /// Add Link…: the ⌘U sheet, filled in from the clipboard.
+    private func askForLinks() {
+        guard showsActive else { NSSound.beep(); return }
+        addingLink = true
+    }
+
+    /// YouTube / Apple Podcasts episode links and file paths in some text, one per line.
+    static func links(in text: String) -> [URL] {
+        text.split(whereSeparator: \.isNewline).compactMap { line -> URL? in
+            let s = line.trimmingCharacters(in: .whitespaces)
+            if s.hasPrefix("/") || s.hasPrefix("~") { return URL(fileURLWithPath: (s as NSString).expandingTildeInPath) }
+            return MediaSource(string: s) != nil ? URL(string: s) : nil
         }
     }
 

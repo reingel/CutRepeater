@@ -847,23 +847,28 @@ private struct RecentList: View {
     }
 }
 
-/// Asks for a YouTube link (or video ID) or an Apple Podcasts link; filled in from the clipboard
-/// when it holds one.
+/// ⌘U, and the playlist window's Add Link… (`adding`): one YouTube or Apple Podcasts link,
+/// filled in from the clipboard and selected, so typing replaces it.
 struct LinkOpenSheet: View {
+    /// Adding to a playlist: only something that opens as one item (a video or an episode, not a show).
+    var adding = false
     let onOpen: (String) -> Void
     let onCancel: () -> Void
     @ViewState private var text = ""
     @FocusState private var focused: Bool
 
-    private static func isLink(_ s: String) -> Bool {
-        MediaSource.podcastIDs(in: s) != nil || MediaSource.youtubeID(in: s) != nil
+    private static func isLink(_ s: String, adding: Bool) -> Bool {
+        adding ? MediaSource(string: s) != nil && MediaSource(string: s)?.fileURL == nil
+               : MediaSource.podcastIDs(in: s) != nil || MediaSource.youtubeID(in: s) != nil
     }
-    private var valid: Bool { Self.isLink(text) }
+    private var valid: Bool { Self.isLink(text, adding: adding) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(tr("링크 열기", "Open Link")).font(.headline)
-            Text(tr("YouTube 영상 링크(또는 ID)나 Apple 팟캐스트 링크를 붙여넣으세요. YouTube는 내려받지 않고 재생하고, 팟캐스트 에피소드는 한 번 내려받아 둡니다. 팟캐스트 프로그램 링크면 에피소드 목록이 나옵니다.",
+            Text(adding ? tr("재생 목록에 링크 추가", "Add Link to Playlist") : tr("링크 열기", "Open Link")).font(.headline)
+            Text(adding ? tr("YouTube 영상 링크(또는 ID)나 Apple 팟캐스트 에피소드 링크를 붙여넣으세요. 지금 재생 목록 끝에 추가되고, 제목은 처음 열 때 채워집니다.",
+                             "Paste a YouTube video link (or ID) or an Apple Podcasts episode link. It goes to the end of the playlist; its title is filled in when first opened.")
+                 : tr("YouTube 영상 링크(또는 ID)나 Apple 팟캐스트 링크를 붙여넣으세요. YouTube는 내려받지 않고 재생하고, 팟캐스트 에피소드는 한 번 내려받아 둡니다. 팟캐스트 프로그램 링크면 에피소드 목록이 나옵니다.",
                     "Paste a YouTube video link (or ID) or an Apple Podcasts link. YouTube plays without downloading; a podcast episode is downloaded once and kept. A podcast show link brings up its episodes."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -873,13 +878,14 @@ struct LinkOpenSheet: View {
                 .focused($focused)
                 .onSubmit { if valid { onOpen(text) } }
             if !text.isEmpty && !valid {
-                Text(tr("YouTube나 Apple 팟캐스트 링크로 보이지 않습니다.", "That doesn't look like a YouTube or Apple Podcasts link."))
+                Text(adding ? tr("YouTube 영상이나 Apple 팟캐스트 에피소드 링크로 보이지 않습니다.", "That doesn't look like a YouTube video or Apple Podcasts episode link.")
+                            : tr("YouTube나 Apple 팟캐스트 링크로 보이지 않습니다.", "That doesn't look like a YouTube or Apple Podcasts link."))
                     .font(.caption).foregroundStyle(.red)
             }
             HStack {
                 Spacer()
                 Button(tr("취소", "Cancel"), role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
-                Button(tr("열기", "Open")) { if valid { onOpen(text) } }
+                Button(adding ? tr("추가", "Add") : tr("열기", "Open")) { if valid { onOpen(text) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!valid)
             }
@@ -887,11 +893,13 @@ struct LinkOpenSheet: View {
         .padding(20)
         .frame(width: 520)
         .onAppear {
-            if let clip = NSPasteboard.general.string(forType: .string),
-               clip.contains("youtu") || clip.contains("podcasts.apple.com"), Self.isLink(clip) {
-                text = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               clip.contains("youtu") || clip.contains("podcasts.apple.com"), Self.isLink(clip, adding: adding) {
+                text = clip
             }
             focused = true
+            // The clipboard link selected, so typing or pasting replaces it.
+            DispatchQueue.main.async { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
         }
     }
 }
