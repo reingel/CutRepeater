@@ -35,20 +35,14 @@ final class ProjectModel {
     /// Subtitle text per sentence: the words whose middle lies in it. Rebuilt whenever the
     /// boundaries change, so moving, adding or removing one moves the words with it.
     private(set) var sentenceTexts: [String] = []
-    /// The subtitle over the picture (under the waveform for audio).
-    var showSubtitles = true
+    /// The subtitle over the picture (under the waveform for audio). Kept between launches with
+    /// `revealList` (UserDefaults `showSubtitles`, `revealList`). V toggles it, ⇧V `revealList`.
+    var showSubtitles = UserDefaults.standard.object(forKey: "showSubtitles") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showSubtitles, forKey: "showSubtitles") }
+    }
     /// The side list's sentences in full rather than masked (`SubtitleMask`).
-    var revealList = true
-
-    /// V: masked list, no subtitle → masked list + subtitle → full list + subtitle →
-    /// full list, no subtitle → around again.
-    func cycleSubtitles() {
-        switch (revealList, showSubtitles) {
-        case (false, false): showSubtitles = true
-        case (false, true): revealList = true
-        case (true, true): showSubtitles = false
-        case (true, false): revealList = false
-        }
+    var revealList = UserDefaults.standard.object(forKey: "revealList") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(revealList, forKey: "revealList") }
     }
     /// T: the timeline can be hidden for a larger video (UserDefaults `showTimeline`).
     var showTimeline = UserDefaults.standard.object(forKey: "showTimeline") as? Bool ?? true {

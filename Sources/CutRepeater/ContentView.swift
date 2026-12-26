@@ -466,6 +466,10 @@ struct ContentView: View {
             model.zoom(steps: keyCode == 24 || keyCode == 69 ? 1 : -1)
             return true
         }
+        if keyCode == 9, mods == .shift {  // ⇧V: the side list masked / in full
+            model.revealList.toggle()
+            return true
+        }
         if keyCode == 48, mods.isSubset(of: [.shift]) {  // Tab / ⇧Tab: next / previous bookmark
             model.goToBookmark(forward: !shift)
             return true
@@ -481,7 +485,7 @@ struct ContentView: View {
         case 19: model.repeatMode = true                        // 2
         case 29: model.goToSegment(0)                           // 0: back to the start, playing
         case 8: model.addCutAtPlayhead()                        // C
-        case 9: model.cycleSubtitles()                          // V
+        case 9: model.showSubtitles.toggle()                    // V: the subtitle on screen
         case 17:                                                // T: show / hide the timeline
             model.showTimeline.toggle()
             if !model.showTimeline { model.timelineFrame = .zero }  // no wheel zoom over the empty space
@@ -600,7 +604,7 @@ private struct SubtitleBadge: View {
         let has = model.subtitles != nil
         let on = has && model.showSubtitles
         Button {
-            model.cycleSubtitles()
+            model.showSubtitles.toggle()
         } label: {
             Label(!has ? tr("자막 없음", "No subtitles") : on ? tr("자막 켬", "Subtitles on") : tr("자막 끔", "Subtitles off"),
                   systemImage: on ? "captions.bubble.fill" : "captions.bubble")
@@ -617,7 +621,7 @@ private struct SubtitleBadge: View {
 
 /// For audio files: the current sentence's number and its waveform, large, with the playhead.
 /// Side panel: every sentence's subtitle, masked as in LangRepeater (first and last word, `_` for
-/// the letters between), or all in full (`revealList`, one of V's steps). The current sentence is
+/// the letters between), or all in full (`revealList`, ⇧V). The current sentence is
 /// kept in the middle, also when V changes the rows' heights; clicking a row plays that sentence.
 private struct SubtitleList: View {
     let model: ProjectModel
@@ -629,7 +633,7 @@ private struct SubtitleList: View {
                 Text(tr("문장 목록", "Sentences")).font(.callout.weight(.medium))
                 Spacer()
                 if model.subtitles != nil {
-                    Text(model.revealList ? tr("V: 모두 보임", "V: all shown") : tr("V: 모두 가림", "V: all masked"))
+                    Text(model.revealList ? tr("⇧V: 모두 보임", "⇧V: all shown") : tr("⇧V: 모두 가림", "⇧V: all masked"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
