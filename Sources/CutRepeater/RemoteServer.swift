@@ -209,7 +209,7 @@ final class RemoteServer {
         case .next: model.goToSegment(offset: 1)
         case .replay: model.replaySegment()
         case .mode: model.repeatMode.toggle()
-        case .subs: if model.subtitles != nil { model.showSubtitles.toggle() }
+        case .subs: if model.subtitles != nil { model.cycleSubtitles() }
         case .bookmark: model.toggleBookmarkAtPlayhead()
         }
         if command == .prev || command == .next {
