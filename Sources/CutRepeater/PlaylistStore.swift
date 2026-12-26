@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Observation
 
 /// Named lists of files, YouTube videos and podcast episodes to study in order, kept in
@@ -12,8 +13,40 @@ final class PlaylistStore {
         /// `MediaSource.persistString`.
         var source: String
         var title: String
+        /// Seconds, known once the item has been opened (nil before; older lists have none).
+        var duration: Double?
+        /// Chosen from the item's context menu; nil = not started.
+        var status: StudyStatus?
 
         var mediaSource: MediaSource? { MediaSource(string: source) }
+        var studyStatus: StudyStatus { status ?? .notStarted }
+    }
+
+    /// How far the study of an item has got, set by hand in the playlist window.
+    enum StudyStatus: String, Codable, CaseIterable, Identifiable {
+        case notStarted, studying, done
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .notStarted: tr("학습 전", "Not Started")
+            case .studying: tr("학습 중", "Studying")
+            case .done: tr("학습 완료", "Done")
+            }
+        }
+        var systemImage: String {
+            switch self {
+            case .notStarted: "circle"
+            case .studying: "circle.lefthalf.filled"
+            case .done: "checkmark.circle.fill"
+            }
+        }
+        var color: Color {
+            switch self {
+            case .notStarted: .secondary
+            case .studying: .orange
+            case .done: .green
+            }
+        }
     }
 
     struct Playlist: Codable, Hashable, Identifiable {
@@ -172,6 +205,29 @@ final class PlaylistStore {
     func remove(_ ids: Set<UUID>) {
         playlists[activeIndex].items.removeAll { ids.contains($0.id) }
         save()
+    }
+
+    /// Sets the study status of entries in the active list.
+    func setStatus(_ ids: Set<UUID>, to status: StudyStatus) {
+        for j in playlists[activeIndex].items.indices where ids.contains(playlists[activeIndex].items[j].id) {
+            playlists[activeIndex].items[j].status = status == .notStarted ? nil : status
+        }
+        save()
+    }
+
+    /// Records an item's length once it is open, in every list that holds it.
+    func updateDuration(_ source: MediaSource, duration: Double) {
+        guard duration > 0 else { return }
+        let key = source.persistString
+        var changed = false
+        for i in playlists.indices {
+            for j in playlists[i].items.indices where playlists[i].items[j].source == key
+                && abs((playlists[i].items[j].duration ?? -1) - duration) > 0.5 {
+                playlists[i].items[j].duration = duration
+                changed = true
+            }
+        }
+        if changed { save() }
     }
 
     func move(from offsets: IndexSet, to destination: Int) {

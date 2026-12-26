@@ -419,6 +419,7 @@ final class ProjectModel {
 
     /// After the waveform is ready: split a new file, or report what was restored.
     private func finishOpening(saved: Sidecar?) {
+        if let source { PlaylistStore.shared.updateDuration(source, duration: duration) }  // for the playlist's details
         if saved == nil {
             split()
         } else {
