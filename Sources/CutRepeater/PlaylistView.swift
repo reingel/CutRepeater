@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 /// Playlist ▸ Show Playlist (⇧⌘L): the named playlists, the active one's items in order.
@@ -23,18 +24,58 @@ struct PlaylistView: View {
     /// The category chosen in the left column, UserDefaults `playlistLanguage`. Always one that
     /// exists; choosing it shows its playlists, and the active one is always among them.
     @AppStorage("playlistLanguage") private var language = ""
+    /// How the right column shows the items (UserDefaults `playlistViewMode`).
+    @AppStorage("playlistViewMode") private var viewMode: ViewMode = .list
+    /// Details column widths, dragged in the header (UserDefaults `playlistColumn…`).
+    @AppStorage("playlistColumnSource") private var sourceWidth = Double(Column.source)
+    @AppStorage("playlistColumnLength") private var lengthWidth = Double(Column.length)
+    @AppStorage("playlistColumnProgress") private var progressWidth = Double(Column.progress)
+    @AppStorage("playlistColumnStatus") private var statusWidth = Double(Column.status)
+    @ViewState private var resizeStart: Double?
+    /// The first two columns' widths (UserDefaults `playlistCategoryWidth`, `playlistListWidth`).
+    @AppStorage("playlistCategoryWidth") private var categoryWidth: Double = 200
+    @AppStorage("playlistListWidth") private var listWidth: Double = 200
+    @ViewState private var columnResizeStart: Double?
+
+    private var widths: DetailWidths {
+        DetailWidths(source: sourceWidth, length: lengthWidth, progress: progressWidth, status: statusWidth)
+    }
+
+    enum ViewMode: String, CaseIterable, Identifiable {
+        case list, details, thumbnails
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .list: tr("목록", "List")
+            case .details: tr("자세히", "Details")
+            case .thumbnails: tr("썸네일", "Thumbnails")
+            }
+        }
+        var systemImage: String {
+            switch self {
+            case .list: "list.bullet"
+            case .details: "list.bullet.rectangle"
+            case .thumbnails: "square.grid.2x2"
+            }
+        }
+    }
 
     var body: some View {
-        HSplitView {
+        // Three columns with dividers of our own (an HSplitView would not keep its widths):
+        // the first two keep the widths dragged to, the items column takes the rest.
+        HStack(spacing: 0) {
             languageColumn
-                .frame(minWidth: 180, idealWidth: 200, maxWidth: 300)
+                .frame(width: categoryWidth)
+            columnDivider($categoryWidth, range: 180...300)
             playlistColumn
-                .frame(minWidth: 160, idealWidth: 200, maxWidth: 320)
+                .frame(width: listWidth)
+            columnDivider($listWidth, range: 160...320)
             itemColumn
-                .frame(minWidth: 300, maxWidth: .infinity)
+                .frame(minWidth: viewMode == .details ? widths.minWidth : 300, maxWidth: .infinity)
         }
-        .frame(minWidth: 700, minHeight: 320)
+        .frame(minWidth: categoryWidth + listWidth + 2 + (viewMode == .details ? widths.minWidth : 300), minHeight: 320)
         .glassWindowBackground()
+        .background(PlaylistWindowSetup())
         .sheet(item: $naming) { naming in
             NameSheet(title: naming.kind.title, name: naming.name) { name in
                 if let name { commit(naming.kind, name.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -255,27 +296,20 @@ struct PlaylistView: View {
 
     private var itemColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(tr("연속 재생: 끝나면 다음 항목 · 반복 재생: 문장 이동 키로 항목을 넘나듦",
-                    "Continuous: the next item follows · Repeat: the sentence keys cross items"))
-                .font(.caption).foregroundStyle(.secondary)
-
-            List(selection: $selection) {
-                ForEach(showsActive ? store.active.items : []) { entry in
-                    row(entry)
-                        .itemProvider { NSItemProvider(object: Drag.entries(dragged(entry.id)) as NSString) }
-                        .tag(entry.id)
+            HStack {
+                Picker(tr("보기", "View"), selection: $viewMode) {
+                    ForEach(ViewMode.allCases) { mode in
+                        Label(mode.title, systemImage: mode.systemImage).tag(mode)
+                    }
                 }
-                .onMove { store.move(from: $0, to: $1) }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 260)
+                .help(tr("목록 · 자세히 · 썸네일", "List · Details · Thumbnails"))
+                Spacer()
             }
-            .contextMenu(forSelectionType: UUID.self) { ids in
-                Button(tr("열기", "Open")) { open(ids) }.disabled(ids.count != 1)
-                Button(tr("재생 목록에서 빼기", "Remove from Playlist")) { remove(ids) }.disabled(ids.isEmpty)
-                Divider()
-                Button(tr("링크 추가…", "Add Link…")) { askForLinks() }.disabled(!showsActive)
-            } primaryAction: { ids in
-                // Double-click / Return: open it and get back to studying.
-                if open(ids) { dismissWindow(id: Self.windowID) }
-            }
+
+            items
             .onDeleteCommand { remove(selection) }
             .onPasteCommand(of: [.plainText, .url]) { _ in pasteLinks() }  // ⌘V
             .overlay {
@@ -310,6 +344,201 @@ struct PlaylistView: View {
             }
         }
         .padding(12)
+    }
+
+    private var entries: [PlaylistStore.Entry] { showsActive ? store.active.items : [] }
+
+    /// The items in the chosen view mode.
+    @ViewBuilder
+    private var items: some View {
+        switch viewMode {
+        case .list, .details:
+            VStack(spacing: 0) {
+                if viewMode == .details { detailsHeader }
+                List(selection: $selection) {
+                    ForEach(entries) { entry in
+                        Group {
+                            if viewMode == .details { detailsRow(entry) } else { row(entry) }
+                        }
+                        .itemProvider { NSItemProvider(object: Drag.entries(dragged(entry.id)) as NSString) }
+                        .tag(entry.id)
+                    }
+                    .onMove { store.move(from: $0, to: $1) }
+                }
+                .contextMenu(forSelectionType: UUID.self) { ids in
+                    entryMenu(ids)
+                } primaryAction: { ids in
+                    // Double-click / Return: open it and get back to studying.
+                    if open(ids) { dismissWindow(id: Self.windowID) }
+                }
+            }
+        case .thumbnails:
+            thumbnailGrid
+        }
+    }
+
+    /// The items' context menu (all view modes).
+    @ViewBuilder
+    private func entryMenu(_ ids: Set<UUID>) -> some View {
+        Button(tr("열기", "Open")) { open(ids) }.disabled(ids.count != 1)
+        Button(tr("재생 목록에서 빼기", "Remove from Playlist")) { remove(ids) }.disabled(ids.isEmpty)
+        Divider()
+        // Study status: a check on the one all the chosen items have.
+        let chosen = entries.filter { ids.contains($0.id) }
+        ForEach(PlaylistStore.StudyStatus.allCases) { status in
+            Button {
+                store.setStatus(ids, to: status)
+            } label: {
+                if !chosen.isEmpty, chosen.allSatisfy({ $0.studyStatus == status }) {
+                    Label(status.title, systemImage: "checkmark")
+                } else {
+                    Text(status.title)
+                }
+            }
+            .disabled(ids.isEmpty)
+        }
+        Divider()
+        Button(tr("링크 추가…", "Add Link…")) { askForLinks() }.disabled(!showsActive)
+    }
+
+    // MARK: Details
+
+    /// Default widths of the details columns.
+    fileprivate enum Column {
+        static let title: CGFloat = 140   // at least
+        static let source: CGFloat = 70
+        static let length: CGFloat = 56
+        static let progress: CGFloat = 84
+        static let status: CGFloat = 80
+    }
+
+    private var detailsHeader: some View {
+        HStack(spacing: 0) {
+            Text(tr("제목", "Title")).frame(minWidth: Column.title, maxWidth: .infinity, alignment: .leading)
+            resizeHandle($sourceWidth)
+            Text(tr("출처", "Source")).frame(width: widths.source, alignment: .leading)
+            resizeHandle($lengthWidth)
+            Text(tr("길이", "Length")).frame(width: widths.length, alignment: .trailing)
+            resizeHandle($progressWidth)
+            Text(tr("진행률", "Progress")).frame(width: widths.progress, alignment: .leading)
+            resizeHandle($statusWidth)
+            Text(tr("상태", "Status")).frame(width: widths.status, alignment: .leading)
+        }
+        .lineLimit(1)
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 18)  // the list rows' inset
+        .padding(.vertical, 4)
+    }
+
+    /// The line between two columns: drag it to change the width of the column on its left.
+    private func columnDivider(_ width: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.15))
+            .frame(width: 1)
+            .padding(.horizontal, 0.5)
+            .frame(maxHeight: .infinity)
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+                    .pointerStyle(.columnResize)
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = columnResizeStart ?? width.wrappedValue
+                                columnResizeStart = start
+                                width.wrappedValue = min(max(start + value.translation.width, range.lowerBound), range.upperBound).rounded()
+                            }
+                            .onEnded { _ in columnResizeStart = nil }
+                    )
+            }
+    }
+
+    /// The gap before a column in the header: drag it left to widen that column, right to narrow it.
+    private func resizeHandle(_ width: Binding<Double>) -> some View {
+        Divider()
+            .frame(width: DetailWidths.gap, height: 14)
+            .contentShape(Rectangle())
+            .pointerStyle(.columnResize)
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = resizeStart ?? width.wrappedValue
+                        resizeStart = start
+                        width.wrappedValue = min(max(start - value.translation.width, 36), 320).rounded()
+                    }
+                    .onEnded { _ in resizeStart = nil }
+            )
+    }
+
+    private func detailsRow(_ entry: PlaylistStore.Entry) -> some View {
+        DetailsRow(entry: entry, model: model, playback: model.playback, widths: widths)
+    }
+
+    // MARK: Thumbnails
+
+    private var thumbnailGrid: some View {
+        ScrollView(.vertical) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 168, maximum: 220), spacing: 12)], spacing: 14) {
+                ForEach(entries) { entry in
+                    thumbnailCell(entry)
+                }
+            }
+            .padding(8)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { selection = [] }  // a click on the empty space clears the selection
+    }
+
+    private func thumbnailCell(_ entry: PlaylistStore.Entry) -> some View {
+        let source = entry.mediaSource
+        let current = source != nil && source == model.source
+        let selected = selection.contains(entry.id)
+        return VStack(alignment: .leading, spacing: 5) {
+            EntryThumbnail(source: source)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(alignment: .topTrailing) {
+                    Image(systemName: entry.studyStatus.systemImage)
+                        .foregroundStyle(entry.studyStatus.color)
+                        .padding(4)
+                        .background(.black.opacity(0.45), in: Circle())
+                        .padding(5)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if current {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .foregroundStyle(.white)
+                            .padding(5)
+                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 4))
+                            .padding(5)
+                    }
+                }
+            Text(entry.title)
+                .font(.caption.weight(current ? .semibold : .regular))
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(6)
+        .background(selected ? Color.accentColor.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .opacity(source?.isMissing == true ? 0.4 : 1)
+        .contentShape(Rectangle())
+        .help(entry.title)
+        .gesture(TapGesture(count: 2).onEnded {
+            selection = [entry.id]
+            if open([entry.id]) { dismissWindow(id: Self.windowID) }
+        }.exclusively(before: TapGesture().onEnded {
+            if NSEvent.modifierFlags.contains(.command) {
+                if selected { selection.remove(entry.id) } else { selection.insert(entry.id) }
+            } else {
+                selection = [entry.id]
+            }
+        }))
+        .onDrag { NSItemProvider(object: Drag.entries(dragged(entry.id)) as NSString) }
+        .contextMenu {
+            entryMenu(dragged(entry.id))
+        }
     }
 
     private func row(_ entry: PlaylistStore.Entry) -> some View {
@@ -485,5 +714,176 @@ private struct DropHighlight: ViewModifier {
         content
             .padding(.horizontal, 4)
             .background(on ? Color.accentColor.opacity(0.35) : .clear, in: RoundedRectangle(cornerRadius: 5))
+    }
+}
+
+
+extension MediaSource {
+    /// Where it comes from, for the playlist's details.
+    var kindTitle: String {
+        switch self {
+        case .youtube: "YouTube"
+        case .podcast: tr("팟캐스트", "Podcast")
+        case .file(let url): MediaService.videoExtensions.contains(url.pathExtension.lowercased()) ? tr("영상 파일", "Video file") : tr("음성 파일", "Audio file")
+        }
+    }
+}
+
+/// A playlist item's picture: the YouTube thumbnail, a frame of a video file, or its kind's symbol.
+private struct EntryThumbnail: View {
+    let source: MediaSource?
+    @ViewState private var frame: NSImage?
+
+    /// Video-file frames already made, by path.
+    @MainActor private static var frames: [String: NSImage] = [:]
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(Color.primary.opacity(0.08))
+            if let id = source?.youtubeID, let url = URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg") {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    symbol
+                }
+            } else if let frame {
+                Image(nsImage: frame).resizable().scaledToFill()
+            } else {
+                symbol
+            }
+        }
+        .task(id: source?.persistString) { await loadFrame() }
+    }
+
+    private var symbol: some View {
+        Image(systemName: source?.systemImage ?? "questionmark")
+            .font(.system(size: 28))
+            .foregroundStyle(.secondary)
+    }
+
+    private func loadFrame() async {
+        guard case .file(let url) = source, !source!.isMissing,
+              MediaService.videoExtensions.contains(url.pathExtension.lowercased()) else { return }
+        if let cached = Self.frames[url.path] { frame = cached; return }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 440, height: 248)
+        let duration = (try? await generator.asset.load(.duration).seconds) ?? 0
+        let at = CMTime(seconds: duration > 0 ? duration * 0.1 : 1, preferredTimescale: 600)
+        guard let (cg, _) = try? await generator.image(at: at) else { return }
+        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        Self.frames[url.path] = image
+        frame = image
+    }
+}
+
+/// A row of the playlist's details. Its own view, so that only the open item's row follows the
+/// playing position; the others read their saved position once.
+private struct DetailsRow: View {
+    let entry: PlaylistStore.Entry
+    let model: ProjectModel
+    let playback: PlaybackController
+    let widths: DetailWidths
+    @ViewState private var savedPosition: Double?
+
+    private typealias Column = PlaylistView.Column
+
+    var body: some View {
+        let source = entry.mediaSource
+        let current = source != nil && source == model.source
+        let missing = source?.isMissing == true
+        let length = current ? model.duration : (entry.duration ?? 0)
+        let position = current ? playback.currentTime : savedPosition
+        let progress: Double? = length > 0 ? position.map { min(max($0 / length, 0), 1) } : nil
+        HStack(spacing: DetailWidths.gap) {
+            HStack(spacing: 6) {
+                Image(systemName: current ? "speaker.wave.2.fill" : (source?.systemImage ?? "questionmark"))
+                    .foregroundStyle(current ? Color.accentColor : .secondary)
+                    .frame(width: 16)
+                Text(missing ? tr("\(entry.title) (없음)", "\(entry.title) (missing)") : entry.title)
+                    .fontWeight(current ? .semibold : .regular)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .frame(minWidth: Column.title, maxWidth: .infinity, alignment: .leading)
+            Text(source?.kindTitle ?? "—").lineLimit(1).frame(width: widths.source, alignment: .leading)
+                .foregroundStyle(.secondary)
+            Text(length > 0 ? Self.format(length) : "—").monospacedDigit().lineLimit(1)
+                .frame(width: widths.length, alignment: .trailing)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                ProgressView(value: progress ?? 0).controlSize(.mini).frame(maxWidth: 80)
+                Text(progress.map { "\(Int(($0 * 100).rounded()))%" } ?? "—").monospacedDigit()
+                    .font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
+            .opacity(progress == nil ? 0.4 : 1)
+            .frame(width: widths.progress, alignment: .leading)
+            Label(entry.studyStatus.title, systemImage: entry.studyStatus.systemImage)
+                .font(.caption).lineLimit(1)
+                .foregroundStyle(entry.studyStatus.color)
+                .frame(width: widths.status, alignment: .leading)
+        }
+        .opacity(missing ? 0.4 : 1)
+        .help(entry.source)
+        // The saved position (the sidecar's), read again when the open item changes, since
+        // leaving an item saves where it was.
+        .task(id: "\(entry.source)|\(model.source?.persistString ?? "")") {
+            savedPosition = source.flatMap { SidecarStore.load(for: $0)?.position } ?? (entry.duration != nil ? 0 : nil)
+        }
+    }
+
+    static func format(_ t: Double) -> String {
+        let s = Int(t.rounded())
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                         : String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+/// The details columns' widths (the title takes what is left).
+struct DetailWidths: Equatable {
+    var source: Double
+    var length: Double
+    var progress: Double
+    var status: Double
+    /// Between columns: the header's resize handles.
+    static let gap: CGFloat = 8
+    /// The right column's narrowest width: every column, the gaps and the insets.
+    var minWidth: CGFloat {
+        PlaylistView.Column.title + source + length + progress + status + 4 * Self.gap + 2 * 18 + 24
+    }
+}
+
+/// The playlist window's own settings, applied once it is on screen:
+/// - in front of the main window (floating) while the app is active, an ordinary window
+///   otherwise, so other apps' windows can cover it and it stays where it is;
+/// - its frame saved and restored (`NSWindow Frame PlaylistWindow`). (The columns' widths are
+///   PlaylistView's, UserDefaults `playlistCategoryWidth` / `playlistListWidth`.)
+private struct PlaylistWindowSetup: NSViewRepresentable {
+    func makeNSView(context: Context) -> SetupView { SetupView() }
+    func updateNSView(_ view: SetupView, context: Context) {}
+
+    final class SetupView: NSView {
+        private var observers: [NSObjectProtocol] = []
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            window.level = NSApp.isActive ? .floating : .normal
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak window] _ in
+                MainActor.assumeIsolated { window?.level = .floating }
+            })
+            observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak window] _ in
+                MainActor.assumeIsolated { window?.level = .normal }
+            })
+            window.setFrameAutosaveName("PlaylistWindow")
+            // SwiftUI sizes the window after it appears: put the saved frame back once it has.
+            DispatchQueue.main.async { [weak window] in window?.setFrameUsingName("PlaylistWindow") }
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     }
 }
