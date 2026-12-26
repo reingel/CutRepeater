@@ -34,6 +34,7 @@ struct PlaylistView: View {
                 .frame(minWidth: 300, maxWidth: .infinity)
         }
         .frame(minWidth: 700, minHeight: 320)
+        .glassWindowBackground()
         .sheet(item: $naming) { naming in
             NameSheet(title: naming.kind.title, name: naming.name) { name in
                 if let name { commit(naming.kind, name.trimmingCharacters(in: .whitespacesAndNewlines)) }

@@ -27,6 +27,7 @@ struct HelpView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: 420, idealWidth: 480, minHeight: 400, idealHeight: 640)
+        .glassWindowBackground()
     }
 
     static let sections: [(title: String, items: [(String, String)])] = [
