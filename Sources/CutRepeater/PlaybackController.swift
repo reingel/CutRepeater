@@ -34,6 +34,8 @@ final class PlaybackController {
     @ObservationIgnored var onPositionChange: (() -> Void)?
     /// Continuous mode played to the end of the file (the playlist moves on).
     @ObservationIgnored var onReachEnd: (() -> Void)?
+    /// Called whenever playback starts.
+    @ObservationIgnored var onPlay: (() -> Void)?
     @ObservationIgnored private var lastReported = 0.0
 
     @ObservationIgnored private var timeObserver: Any?
@@ -180,6 +182,7 @@ final class PlaybackController {
         player.play()
         isPlaying = true
         armStop()
+        onPlay?()
     }
 
     func pause() {

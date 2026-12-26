@@ -125,6 +125,9 @@ final class ProjectModel {
         playback.onPositionChange = { [weak self] in self?.scheduleSave() }
         playback.onFailure = { [weak self] message in self?.recoverStream(message) }
         playback.onReachEnd = { [weak self] in self?.openPlaylistNeighbour(offset: 1, start: .first, quiet: true) }
+        // Playing again ends boundary editing (⇧←/→ selects a boundary and stops), so its two-line
+        // context gives way to the current sentence's subtitle.
+        playback.onPlay = { [weak self] in self?.selectedCut = nil }
     }
 
     nonisolated static let timelineFrameHeight = 60
