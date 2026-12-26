@@ -396,14 +396,15 @@ struct ContentView: View {
         let shift = mods.contains(.shift)
         if keyCode == 123 || keyCode == 124 {  // left / right
             let dir = keyCode == 123 ? -1 : 1
-            if mods.contains(.option) {
-                model.nudgeCut(steps: dir)
-            } else if mods.contains(.command) {
-                model.playback.jump(by: Double(dir))  // 1 second
+            // ⌘ edits a boundary; the rest move the cursor.
+            if mods.contains(.command) {
+                model.nudgeCut(steps: dir)                // the selected boundary, 1 frame
+            } else if mods.contains(.option) {
+                model.jumpToCut(forward: dir > 0)         // to the previous / next boundary
             } else if shift {
-                model.jumpToCut(forward: dir > 0)
+                model.playback.step(dir, by: model.stepDuration, frames: model.hasVideo)  // 1 frame
             } else {
-                model.playback.step(dir, by: model.stepDuration, frames: model.hasVideo)
+                model.playback.jump(by: Double(dir))      // 1 second
             }
             return true
         }

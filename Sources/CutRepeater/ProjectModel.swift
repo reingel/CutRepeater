@@ -64,11 +64,11 @@ final class ProjectModel {
     /// One flag per sentence: sentences bookmarked with B, tinted on the timeline.
     private(set) var bookmarked: [Bool] = [false] { didSet { scheduleSave() } }
     var bookmarkedCount: Int { bookmarked.filter { $0 }.count }
-    /// The boundary chosen with ⇧←/→, a click on it or by editing it.
+    /// The boundary chosen with ⌥←/→, a click on it or by editing it.
     var selectedCut: Int? { didSet { if selectedCut != oldValue { editingCut = false } } }
     /// The selected boundary is being edited (clicked or dragged with the mouse, moved with the
     /// keys, just added): only then do the subtitles show both sides of it (`selectedCutContext`).
-    /// ⇧←/→ alone only moves there, and the current sentence's subtitle shows as usual.
+    /// ⌥←/→ alone only moves there, and the current sentence's subtitle shows as usual.
     var editingCut = false
     var params = SplitParams() { didSet { scheduleSave() } }
     /// Boundaries were changed by hand since the last automatic split.
@@ -130,7 +130,7 @@ final class ProjectModel {
         playback.onPositionChange = { [weak self] in self?.scheduleSave() }
         playback.onFailure = { [weak self] message in self?.recoverStream(message) }
         playback.onReachEnd = { [weak self] in self?.openPlaylistNeighbour(offset: 1, start: .first, quiet: true) }
-        // Playing again ends boundary editing (⇧←/→ selects a boundary and stops), so its two-line
+        // Playing again ends boundary editing (⌥←/→ selects a boundary and stops), so its two-line
         // context gives way to the current sentence's subtitle.
         playback.onPlay = { [weak self] in self?.selectedCut = nil }
     }
