@@ -568,8 +568,8 @@ private struct SubtitleBadge: View {
 
 /// For audio files: the current sentence's number and its waveform, large, with the playhead.
 /// Side panel: every sentence's subtitle, masked as in LangRepeater (first and last word, `_` for
-/// the letters between), except the current sentence while subtitles are shown (V). The current
-/// sentence is kept in the middle; clicking a row plays that sentence.
+/// the letters between), or all in full while subtitles are shown (V). The current sentence is
+/// kept in the middle, also when V changes the rows' heights; clicking a row plays that sentence.
 private struct SubtitleList: View {
     let model: ProjectModel
     let playback: PlaybackController
@@ -630,6 +630,13 @@ private struct SubtitleList: View {
                 withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(new, anchor: .center) }
             }
             .onChange(of: texts.count) { proxy.scrollTo(playback.currentSegment, anchor: .center) }
+            .onChange(of: reveal) {
+                // Unmasked rows wrap to other heights: keep the current one where it was, in the
+                // middle, without sliding. Once more after the lazy rows have been measured.
+                let i = playback.currentSegment
+                proxy.scrollTo(i, anchor: .center)
+                DispatchQueue.main.async { proxy.scrollTo(i, anchor: .center) }
+            }
         }
     }
 }
