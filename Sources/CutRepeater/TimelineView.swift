@@ -10,6 +10,9 @@ import SwiftUI
 struct TimelineView: View {
     let model: ProjectModel
     let zoom: Double
+    /// Rows on screen, from the panel's height (dragged in ContentView). When the file needs
+    /// fewer rows, it is spread over this many, so the panel is always full.
+    let visibleRows: Int
 
     @ViewState private var width: CGFloat = 0
     @ViewState private var drag: DragMode?
@@ -38,8 +41,9 @@ struct TimelineView: View {
     static func rowHeight(video: Bool) -> CGFloat { labelHeight + (video ? filmHeight : 0) + waveHeight }
     /// Space a sentence needs so its number fits comfortably.
     static let minSegmentWidth: CGFloat = 30
-    static let maxVisibleRows = 5
-    static let maxVisibleRowsVideo = 3  // leave room for the picture
+    /// Rows on screen until the panel is resized (UserDefaults `timelineRowsAudio` / `timelineRowsVideo`).
+    static let defaultVisibleRows = 5
+    static let defaultVisibleRowsVideo = 3  // leave room for the picture
     static let maxRows = 1000
     static let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
     private let hitSlop: CGFloat = 6
@@ -47,14 +51,14 @@ struct TimelineView: View {
     private var duration: Double { max(model.duration, 0.001) }
 
     private var layout: Layout {
-        var rows = 1
+        let visible = min(max(visibleRows, 1), Self.maxRows)
+        var rows = visible
         if width > 0 {
             // Room for the numbers of all but the shortest few sentences (one stray tiny sentence
             // must not multiply the row count).
             let needed = max(width, Self.minSegmentWidth * CGFloat(duration / model.shortSentence))
-            rows = min(max(Int((needed * zoom / width).rounded(.up)), 1), Self.maxRows)
+            rows = min(max(Int((needed * zoom / width).rounded(.up)), visible), Self.maxRows)
         }
-        let visible = min(rows, model.hasVideo ? Self.maxVisibleRowsVideo : Self.maxVisibleRows)
         let rowWidth = max(1, rows > visible ? width - Self.scrollerWidth : width)
         return Layout(rows: rows, visible: visible, rowDuration: duration / Double(rows), rowWidth: rowWidth,
                       rowHeight: Self.rowHeight(video: model.hasVideo))

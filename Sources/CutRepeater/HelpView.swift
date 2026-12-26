@@ -65,6 +65,7 @@ struct HelpView: View {
             (tr("⌘ + 휠, 핀치", "⌘ + wheel, pinch"), tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
             ("⇧ + + / −", tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
             ("T", tr("타임라인 보이기 / 숨기기", "Show / hide the timeline")),
+            (tr("드래그(타임라인 위 막대)", "Drag (bar above the timeline)"), tr("타임라인 높이 조절 (보이는 줄 수, 최소 1줄)", "Resize the timeline (rows shown, at least one)")),
         ]),
         (tr("구분선", "Boundaries"), [
             (tr("클릭(선)", "Click (line)"), tr("구분선 선택", "Select a boundary")),

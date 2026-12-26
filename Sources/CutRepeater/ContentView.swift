@@ -9,6 +9,12 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @ViewState private var keyMonitor: Any?
     @ViewState private var wheelMonitor: Any?
+    /// Timeline rows on screen, set by dragging the bar above the timeline (audio and video
+    /// rows differ in height, so each keeps its own).
+    @AppStorage("timelineRowsAudio") private var timelineRowsAudio = TimelineView.defaultVisibleRows
+    @AppStorage("timelineRowsVideo") private var timelineRowsVideo = TimelineView.defaultVisibleRowsVideo
+    @ViewState private var columnHeight: CGFloat = 0
+    @ViewState private var resizeStartRows: Int?
 
     var body: some View {
         HStack(spacing: 0) {
@@ -19,16 +25,18 @@ struct ContentView: View {
                 // The main area takes whatever height the (possibly multi-row) timeline leaves.
                 mainArea
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .frame(minHeight: 160)
-                Divider()
+                    .frame(minHeight: Self.minMainHeight)
                 if model.info != nil, model.showTimeline {
-                    TimelineView(model: model, zoom: model.zoom)
+                    timelineResizeBar
+                    TimelineView(model: model, zoom: model.zoom, visibleRows: timelineRows)
                         .background(FrameReporter { model.timelineFrame = $0 })
                         .padding(.horizontal, 8)
-                        .padding(.top, 6)
+                } else {
+                    Divider()
                 }
                 statusBar
             }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { columnHeight = $0 }
         }
         .frame(minWidth: 980, minHeight: 600)
         .background(MainWindowReporter())
@@ -274,6 +282,47 @@ struct ContentView: View {
     }
 
     // MARK: Status bar
+
+    // MARK: Timeline height
+
+    static let minMainHeight: CGFloat = 160
+    /// The status bar and the resize bar, roughly: what the timeline leaves besides the main area.
+    private static let timelineChrome: CGFloat = 50
+
+    private var timelinePitch: CGFloat { TimelineView.rowHeight(video: model.hasVideo) + TimelineView.rowSpacing }
+
+    /// As many rows as fit above the main area's minimum height (at least one).
+    private var maxTimelineRows: Int {
+        guard columnHeight > 0 else { return TimelineView.maxRows }
+        let room = columnHeight - Self.minMainHeight - Self.timelineChrome + TimelineView.rowSpacing
+        return max(1, Int(room / timelinePitch))
+    }
+
+    /// The rows the user chose, fewer if the window is too short for them now.
+    private var timelineRows: Int {
+        min(max(model.hasVideo ? timelineRowsVideo : timelineRowsAudio, 1), maxTimelineRows)
+    }
+
+    /// The bar above the timeline: drag it up or down to show more or fewer rows, a row at a time.
+    private var timelineResizeBar: some View {
+        Divider()
+            .frame(maxWidth: .infinity)
+            .frame(height: 9)
+            .contentShape(Rectangle())
+            .pointerStyle(.rowResize)
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = resizeStartRows ?? timelineRows
+                        resizeStartRows = start
+                        let height = CGFloat(start) * timelinePitch - value.translation.height
+                        let rows = min(max(Int((height / timelinePitch).rounded()), 1), maxTimelineRows)
+                        if model.hasVideo { timelineRowsVideo = rows } else { timelineRowsAudio = rows }
+                    }
+                    .onEnded { _ in resizeStartRows = nil }
+            )
+            .help(tr("드래그해 타임라인 높이 조절", "Drag to resize the timeline"))
+    }
 
     private var statusBar: some View {
         HStack(spacing: 10) {
