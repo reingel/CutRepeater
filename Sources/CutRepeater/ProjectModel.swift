@@ -306,7 +306,11 @@ final class ProjectModel {
                 envelope = env
                 finishOpening(saved: saved)
             }
-            if needsWhisper { startWhisper() }
+            if needsWhisper {
+                // Whisper runs only when asked (the side panel's button): it takes minutes.
+                infoMessage = tr("자막이 없거나 문장 부호가 거의 없습니다. 왼쪽의 \"Whisper로 받아쓰기\"를 누르면 받아씁니다.",
+                                 "No subtitles, or hardly any punctuation in them. Click \"Transcribe with Whisper\" on the left to transcribe.")
+            }
 
             busy = tr("타임라인 생성 중", "Building the timeline")
             progress = nil
@@ -377,7 +381,10 @@ final class ProjectModel {
             guard self.source == source else { return }
             envelope = env
             finishOpening(saved: saved)
-            if transcript == nil { startWhisper() }
+            if transcript == nil {
+                infoMessage = tr("팟캐스트는 자막이 없습니다. 왼쪽의 \"Whisper로 받아쓰기\"를 누르면 받아씁니다.",
+                                 "Podcasts have no subtitles. Click \"Transcribe with Whisper\" on the left to transcribe.")
+            }
         }
     }
 
