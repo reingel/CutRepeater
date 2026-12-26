@@ -16,6 +16,31 @@ struct TimelineView: View {
 
     @ViewState private var width: CGFloat = 0
     @ViewState private var drag: DragMode?
+    /// Multi-row scrolling, all through SwiftUI (an AppKit snap fought its offsets and jittered).
+    @ViewState private var scrollPosition = ScrollPosition()
+    @ViewState private var scrollState = ScrollState(offset: 0, maxOffset: 0)
+    @ViewState private var scrollPhase: ScrollPhase = .idle
+    @ViewState private var snapTask: Task<Void, Never>?
+
+    struct ScrollState: Equatable {
+        var offset: CGFloat
+        var maxOffset: CGFloat
+    }
+
+    /// Once a scroll has come to rest (a mouse wheel reports no end, so: no change for a moment),
+    /// lines the rows up with the top, so none is left cut in half.
+    private func scheduleSnap(pitch: CGFloat) {
+        snapTask?.cancel()
+        snapTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, scrollPhase == .idle, drag == nil, NSEvent.pressedMouseButtons == 0,
+                  pitch > 0 else { return }
+            let y = scrollState.offset
+            let target = min(max((y / pitch).rounded() * pitch, 0), scrollState.maxOffset)
+            guard abs(target - y) > 0.5 else { return }
+            withAnimation(.easeOut(duration: 0.12)) { scrollPosition.scrollTo(y: target) }
+        }
+    }
 
     private enum DragMode {
         case scrub
@@ -138,17 +163,38 @@ struct TimelineView: View {
             .overlay(alignment: .topLeading) {
                 Group {
                     if layout.scrolls {
-                        ScrollViewReader { proxy in
-                            ScrollView(.vertical) {
-                                content.background(AlwaysShowScroller())
-                            }
-                            .background(
-                                RowFollower(playback: model.playback, model: model,
-                                            rowDuration: layout.rowDuration, rows: layout.rows,
-                                            visibleRows: layout.visible, enabled: drag == nil, proxy: proxy,
-                                            ready: model.envelope != nil)
-                            )
+                        let pitch = layout.rowHeight + Self.rowSpacing
+                        ScrollView(.vertical) {
+                            content.background(AlwaysShowScroller())
                         }
+                        .scrollPosition($scrollPosition)
+                        .onScrollGeometryChange(for: ScrollState.self, of: {
+                            ScrollState(offset: $0.contentOffset.y,
+                                        maxOffset: max(0, $0.contentSize.height - $0.containerSize.height))
+                        }) { _, state in
+                            scrollState = state
+                            scheduleSnap(pitch: pitch)
+                        }
+                        .onScrollPhaseChange { _, phase in
+                            scrollPhase = phase
+                            if phase == .idle { scheduleSnap(pitch: pitch) }
+                        }
+                        .background(
+                            RowFollower(playback: model.playback, model: model,
+                                        rowDuration: layout.rowDuration, rows: layout.rows,
+                                        visibleRows: layout.visible, enabled: drag == nil,
+                                        scrollToRow: { row, animated in
+                                            // Exactly at the row's top (pixel offset), so the snap
+                                            // below has nothing to correct.
+                                            let y = min(CGFloat(row) * pitch, scrollState.maxOffset > 0 ? scrollState.maxOffset : .greatestFiniteMagnitude)
+                                            if animated {
+                                                withAnimation(.easeOut(duration: 0.18)) { scrollPosition.scrollTo(y: y) }
+                                            } else {
+                                                scrollPosition.scrollTo(y: y)
+                                            }
+                                        },
+                                        ready: model.envelope != nil)
+                        )
                     } else {
                         content
                     }
@@ -650,7 +696,8 @@ private struct RowFollower: View {
     let rows: Int
     let visibleRows: Int
     let enabled: Bool
-    let proxy: ScrollViewProxy
+    /// Scrolls so `row` is the top one (animated or not).
+    let scrollToRow: (Int, Bool) -> Void
     var ready = true
 
     /// The row last put in the middle (an estimate of what is on screen).
@@ -666,11 +713,9 @@ private struct RowFollower: View {
             print(String(format: "scroll: row %d at %.2f s%@", r, playback.currentTime, animated ? " (animated)" : ""))
             fflush(stdout)
         }
-        if animated {
-            withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(r, anchor: .center) }
-        } else {
-            proxy.scrollTo(r, anchor: .center)
-        }
+        // The top row of that view, at the top: whole rows, also when an even number fit.
+        let top = max(0, centered - half)
+        scrollToRow(top, animated)
     }
 
     var body: some View {
@@ -690,6 +735,7 @@ private struct RowFollower: View {
                 }
             }
             .onChange(of: rows) { center(row, animated: false) }  // zoom changed
+            .onChange(of: visibleRows) { center(row, animated: false) }  // the panel resized
             .onAppear { center(row, animated: false) }
             .task(id: ready) {
                 // Dev: CUTREPEATER_SCROLLTEST=1 scrolls through every row once, prints the time, quits.
@@ -697,7 +743,7 @@ private struct RowFollower: View {
                 try? await Task.sleep(for: .seconds(1))
                 let start = Date()
                 for r in 0..<rows {
-                    proxy.scrollTo(r, anchor: .top)
+                    scrollToRow(r, false)
                     try? await Task.sleep(for: .milliseconds(1))
                 }
                 let total = Date().timeIntervalSince(start)
