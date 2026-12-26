@@ -64,7 +64,12 @@ final class ProjectModel {
     /// One flag per sentence: sentences bookmarked with B, tinted on the timeline.
     private(set) var bookmarked: [Bool] = [false] { didSet { scheduleSave() } }
     var bookmarkedCount: Int { bookmarked.filter { $0 }.count }
-    var selectedCut: Int?
+    /// The boundary chosen with ⇧←/→, a click on it or by editing it.
+    var selectedCut: Int? { didSet { if selectedCut != oldValue { editingCut = false } } }
+    /// The selected boundary is being edited (clicked or dragged with the mouse, moved with the
+    /// keys, just added): only then do the subtitles show both sides of it (`selectedCutContext`).
+    /// ⇧←/→ alone only moves there, and the current sentence's subtitle shows as usual.
+    var editingCut = false
     var params = SplitParams() { didSet { scheduleSave() } }
     /// Boundaries were changed by hand since the last automatic split.
     private(set) var edited = false
@@ -597,7 +602,7 @@ final class ProjectModel {
 
     /// While a boundary is selected for editing: the subtitles of the sentences on either side of it.
     var selectedCutContext: (before: String, after: String)? {
-        guard subtitles != nil, let c = selectedCut, cuts.indices.contains(c),
+        guard subtitles != nil, editingCut, let c = selectedCut, cuts.indices.contains(c),
               sentenceTexts.indices.contains(c + 1) else { return nil }
         return (sentenceTexts[c], sentenceTexts[c + 1])
     }
@@ -804,6 +809,7 @@ final class ProjectModel {
         markEdited()
         let index = cuts.firstIndex(of: time)
         selectedCut = index
+        editingCut = true
         return index
     }
 
@@ -814,6 +820,7 @@ final class ProjectModel {
         let upper = (index < cuts.count - 1 ? cuts[index + 1] : duration) - Self.minGap
         guard lower <= upper else { return }
         cuts[index] = min(max(time, lower), upper)
+        if selectedCut == index { editingCut = true }
         markEdited()
     }
 

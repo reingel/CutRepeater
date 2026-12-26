@@ -202,6 +202,7 @@ struct TimelineView: View {
                         model.playback.pause()
                         drag = .cut(index: c, origin: model.cuts[c], startTime: start.time, moved: false)
                         model.selectedCut = c
+                        model.editingCut = true
                     } else if start.inLabels {
                         drag = .label(startTime: start.time)
                     } else {
