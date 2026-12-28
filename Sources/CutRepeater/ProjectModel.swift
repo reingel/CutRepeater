@@ -87,6 +87,15 @@ final class ProjectModel {
     private(set) var progress: Double?
     var errorMessage: String?
     var infoMessage: String?
+    /// File ▸ Sync with iPhone App is running (`syncWithPhone`).
+    var phoneSyncing = false
+    /// Phone sidecar modification times at the last look, by item key (`startPhoneWatch`).
+    @ObservationIgnored var phoneSeen: [String: Date] = [:]
+    @ObservationIgnored var phoneWatch: Task<Void, Never>?
+    /// `playlists.json`'s modification time at the last look.
+    @ObservationIgnored var phoneLibrarySeen: Date?
+    /// `PlaylistStore.revision` when `playlists.json` was last written for the phone.
+    @ObservationIgnored var phoneListRevision = -1
     /// The "링크 열기" sheet for YouTube / Apple Podcasts links (⌘U, side panel button).
     var showLinkPrompt = false
     /// An Apple Podcasts show whose episode list is shown (a show link was opened).
@@ -96,6 +105,10 @@ final class ProjectModel {
     /// episode list. Returns false when the text is neither.
     @discardableResult
     func openLink(_ text: String) -> Bool {
+        if MediaSource.youtubePlaylistID(in: text) != nil {
+            addYouTubePlaylist(text)
+            return true
+        }
         if let ids = MediaSource.podcastIDs(in: text) {
             if let episode = ids.episode {
                 open(.podcast(showID: ids.show, episodeID: episode))
@@ -109,6 +122,26 @@ final class ProjectModel {
             return true
         }
         return false
+    }
+
+    /// A YouTube playlist link opened (⌘U, dropped): its videos become a playlist of that name in the active
+    /// playlist's category.
+    func addYouTubePlaylist(_ link: String) {
+        let store = PlaylistStore.shared
+        let category = store.active.language ?? store.languages[0]
+        infoMessage = tr("YouTube 재생 목록을 읽는 중…", "Reading the YouTube playlist…")
+        Task {
+            do {
+                if let done = try await PlaylistImport.add(link, category: category) {
+                    store.activeID = done.playlist
+                    infoMessage = done.message + tr(" 재생 목록 창(⇧⌘L)의 '\(category)'에 있습니다.", " It is under '\(category)' in the playlist window (⇧⌘L).")
+                } else {
+                    infoMessage = nil
+                }
+            } catch {
+                errorMessage = tr("재생 목록을 추가하지 못했습니다: \(error.localizedDescription)", "Couldn't add the playlist: \(error.localizedDescription)")
+            }
+        }
     }
 
     let playback = PlaybackController()
@@ -141,6 +174,13 @@ final class ProjectModel {
         // Playing again ends boundary editing (⌥←/→ selects a boundary and stops), so its two-line
         // context gives way to the current sentence's subtitle.
         playback.onPlay = { [weak self] in self?.selectedCut = nil }
+        _ = MediaIndex.shared  // from now on every listed or opened item is remembered ("All Items")
+        MediaIndex.closeIfOpen = { [weak self] source in
+            if self?.source == source { self?.closeMedia() }
+        }
+        PlaylistImport.report = { [weak self] message, isError in
+            if isError { self?.errorMessage = message } else { self?.infoMessage = message }
+        }
     }
 
     nonisolated static let timelineFrameHeight = 60
@@ -226,6 +266,8 @@ final class ProjectModel {
             return
         }
         flushSave()
+        // What the phone changed since the last sync (merged, so the save above does not hide it).
+        let fromPhone = PhoneSync.pullPhoneChanges(for: source)
         playWhenReady = nil
         playlistMode = nil
         mainTask?.cancel()
@@ -246,7 +288,7 @@ final class ProjectModel {
         cuts = []
         selectedCut = nil
         edited = false
-        infoMessage = nil
+        infoMessage = fromPhone ? tr("아이폰에서 고친 내용을 가져왔습니다.", "Took the changes made on the iPhone.") : nil
         streamRecoveries = 0
 
         switch source {
@@ -254,6 +296,32 @@ final class ProjectModel {
         case .youtube(let id): openYouTube(id)
         case .podcast(let show, let episode): openPodcast(show: show, episode: episode)
         }
+    }
+
+    /// Closes the open item without saving it (it is being deleted): back to the start screen.
+    func closeMedia() {
+        saveTask?.cancel()
+        saveTask = nil
+        mainTask?.cancel()
+        cancelWhisper()
+        playback.unload()
+        source = nil
+        youtube = nil
+        podcast = nil
+        info = nil
+        envelope = nil
+        frames = []
+        subtitles = nil
+        subtitleSource = nil
+        captionLanguage = nil
+        subtitleWords = []
+        sentenceTexts = []
+        skipped = [false]
+        bookmarked = [false]
+        cuts = []
+        selectedCut = nil
+        edited = false
+        busy = nil
     }
 
     private func openFile(_ url: URL) {
@@ -1038,9 +1106,27 @@ final class ProjectModel {
         saveNow()
     }
 
+    /// Takes the boundaries, marks and split settings from the sidecar a sync has just replaced, in place: the
+    /// media is not loaded again and the playhead stays (what is in memory is not saved first).
+    func takeSidecarFromDisk() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard let source, let sidecar = SidecarStore.load(for: source) else { return }
+        let n = sidecar.cuts.count + 1
+        selectedCut = nil
+        skipped = sidecar.skipped?.count == n ? sidecar.skipped! : Array(repeating: false, count: n)
+        bookmarked = sidecar.bookmarked?.count == n ? sidecar.bookmarked! : Array(repeating: false, count: n)
+        edited = sidecar.edited
+        if params != sidecar.params { params = sidecar.params }
+        cuts = sidecar.cuts
+        saveTask?.cancel()  // the setters above schedule a save of what is now on disk anyway
+        saveTask = nil
+    }
+
     private func saveNow() {
         saveTask = nil
-        guard let source, envelope != nil || !cuts.isEmpty else { return }
+        // While syncing, the sidecar may be replaced with the phone's changes; saved after the sync.
+        guard !phoneSyncing, let source, envelope != nil || !cuts.isEmpty else { return }
         let sidecar = Sidecar(cuts: cuts, params: params, repeatMode: repeatMode, edited: edited,
                               position: playback.currentTime, skipped: skipped, bookmarked: bookmarked,
                               subtitleSource: subtitleSource)

@@ -19,11 +19,19 @@ struct PlaylistView: View {
     @ViewState private var springTask: Task<Void, Never>?
     /// The Add Link sheet (the ⌘U sheet, adding instead of opening).
     @ViewState private var addingLink = false
+    /// Filters the items shown by title or link.
+    @ViewState private var search = ""
     @Environment(\.dismissWindow) private var dismissWindow
 
     /// The category chosen in the left column, UserDefaults `playlistLanguage`. Always one that
     /// exists; choosing it shows its playlists, and the active one is always among them.
     @AppStorage("playlistLanguage") private var language = ""
+    /// "All Items" (the fixed first row of the left column) shows every item the app knows (`MediaIndex`):
+    /// all of them, or only those in no playlist (UserDefaults `playlistAllFilter`).
+    static let allKey = "\u{1}all"
+    @AppStorage("playlistAllFilter") private var allFilter: MediaIndex.Filter = .all
+    private var showsAll: Bool { language == Self.allKey }
+    private var index: MediaIndex { MediaIndex.shared }
     /// How the right column shows the items (UserDefaults `playlistViewMode`).
     @AppStorage("playlistViewMode") private var viewMode: ViewMode = .list
     /// Details column widths, dragged in the header (UserDefaults `playlistColumn…`).
@@ -85,7 +93,8 @@ struct PlaylistView: View {
         .sheet(isPresented: $addingLink) {
             LinkOpenSheet(adding: true) { text in
                 addingLink = false
-                if !add(Self.links(in: text)) { NSSound.beep() }  // already in the list
+                let lists = importPlaylists(in: text)
+                if !add(Self.links(in: text)) && !lists { NSSound.beep() }  // already in the list
             } onCancel: {
                 addingLink = false
             }
@@ -95,13 +104,17 @@ struct PlaylistView: View {
             // Opening from elsewhere (⌘], the main window) keeps the columns on the active list.
             if let category = store.active.language, category != language { language = category }
         }
-        .onAppear { language = store.active.language ?? store.languages[0] }
+        .onAppear {
+            if !showsAll { language = store.active.language ?? store.languages[0] }
+            index.scanDisk()
+        }
     }
 
     /// Shows a category: its playlists, and the active one moves into it (its first playlist)
     /// unless it is already there. An empty category leaves the active list as it is.
     private func choose(_ category: String) {
         language = category
+        if category == Self.allKey { selection = []; return }
         if store.active.language != category, let first = store.playlists(in: category).first {
             store.activeID = first.id
         }
@@ -127,13 +140,14 @@ struct PlaylistView: View {
     private var languageColumn: some View {
         VStack(spacing: 0) {
             List(selection: Binding<String?>(get: { language }, set: { if let c = $0 { choose(c) } })) {
+                allRow.tag(Self.allKey)
                 ForEach(store.languages, id: \.self) { name in
                     categoryRow(name).tag(name)
                 }
                 .onMove { store.moveLanguages(from: $0, to: $1) }
             }
             .contextMenu(forSelectionType: String.self) { names in
-                let name = names.count == 1 ? names.first : nil
+                let name = names.count == 1 && names.first != Self.allKey ? names.first : nil
                 Button(tr("이름 바꾸기…", "Rename…")) { if let name { naming = Naming(kind: .renameLanguage(name), name: name) } }
                     .disabled(name == nil)
                 Button(tr("삭제…", "Delete…")) { if let name { confirmDeleteLanguage(name) } }
@@ -141,19 +155,27 @@ struct PlaylistView: View {
                 Divider()
                 Button(tr("새 분류…", "New Category…")) { naming = Naming(kind: .newLanguage, name: "") }
             } primaryAction: { names in
-                if let name = names.first { naming = Naming(kind: .renameLanguage(name), name: name) }
+                if let name = names.first, name != Self.allKey { naming = Naming(kind: .renameLanguage(name), name: name) }
             }
             Divider()
             HStack(spacing: 4) {
                 Button { naming = Naming(kind: .newLanguage, name: "") } label: { Image(systemName: "plus").frame(width: 16, height: 16) }
                     .help(tr("새 분류", "New category"))
                 Button { confirmDeleteLanguage(language) } label: { Image(systemName: "minus").frame(width: 16, height: 16) }
-                    .disabled(store.languages.count < 2)
+                    .disabled(store.languages.count < 2 || showsAll)
                     .help(tr("선택한 분류와 그 재생 목록 삭제", "Delete the selected category and its playlists"))
                 Spacer()
             }
             .buttonStyle(.borderless)
             .padding(6)
+        }
+    }
+
+    private var allRow: some View {
+        HStack {
+            Image(systemName: "tray.full").foregroundStyle(.secondary)
+            Text(tr("모든 항목", "All Items")).lineLimit(1)
+            Spacer()
         }
     }
 
@@ -203,7 +225,30 @@ struct PlaylistView: View {
 
     private var shownPlaylists: [PlaylistStore.Playlist] { store.playlists(in: language) }
 
+    @ViewBuilder
     private var playlistColumn: some View {
+        if showsAll { allColumn } else { listColumn }
+    }
+
+    /// The middle column for "All Items": everything, or only what is in no playlist.
+    private var allColumn: some View {
+        List(selection: Binding<MediaIndex.Filter?>(get: { allFilter }, set: { if let f = $0 { allFilter = f; selection = [] } })) {
+            HStack {
+                Text(tr("전체", "All")).lineLimit(1)
+                Spacer()
+                Text("\(index.entries(.all).count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .tag(MediaIndex.Filter.all)
+            HStack {
+                Text(tr("재생 목록에 없음", "In No Playlist")).lineLimit(1)
+                Spacer()
+                Text("\(index.entries(.unlisted).count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .tag(MediaIndex.Filter.unlisted)
+        }
+    }
+
+    private var listColumn: some View {
         VStack(spacing: 0) {
             List(selection: Binding<UUID?>(get: { store.activeID }, set: { if let id = $0 { store.activeID = id } })) {
                 ForEach(shownPlaylists) { list in
@@ -266,6 +311,9 @@ struct PlaylistView: View {
     private func dropEntries(_ payloads: [String], into playlist: UUID) -> Bool {
         let ids = Set(payloads.flatMap(Drag.entryIDs))
         guard !ids.isEmpty else { return false }
+        // From "All Items": copies (an item stays wherever else it is).
+        let fromAll = index.entries(.all).filter { ids.contains($0.id) }
+        if !fromAll.isEmpty { store.append(fromAll, to: playlist) }
         store.moveEntries(ids, to: playlist)
         selection.subtract(ids)
         // Dropped into another category (opened by hovering): show where they went.
@@ -307,13 +355,20 @@ struct PlaylistView: View {
                 .frame(width: 260)
                 .help(tr("목록 · 자세히 · 썸네일", "List · Details · Thumbnails"))
                 Spacer()
+                TextField(tr("검색", "Search"), text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 200)
             }
 
             items
             .onDeleteCommand { remove(selection) }
             .onPasteCommand(of: [.plainText, .url]) { _ in pasteLinks() }  // ⌘V
             .overlay {
-                if !showsActive {
+                if showsAll {
+                    if entries.isEmpty {
+                        Text(tr("항목이 없습니다.", "No items.")).font(.callout).foregroundStyle(.secondary)
+                    }
+                } else if !showsActive {
                     Text(tr("이 분류에 재생 목록이 없습니다.\n가운데 칸 아래의 +로 만드세요.",
                             "This category has no playlists.\nMake one with + under the middle column."))
                         .multilineTextAlignment(.center)
@@ -335,7 +390,7 @@ struct PlaylistView: View {
                     .disabled(model.source == nil || !showsActive)
                 Button { remove(selection) } label: { Image(systemName: "minus") }
                     .disabled(selection.isEmpty)
-                    .help(tr("선택한 항목 빼기", "Remove the selected items"))
+                    .help(tr("선택한 항목을 재생 목록에서 제거", "Remove the selected items from the playlist"))
                 Spacer()
                 Button { model.openPlaylistNeighbour(offset: -1) } label: { Image(systemName: "backward.end.fill") }
                     .help(tr("이전 항목 (⌘[)", "Previous item (⌘[)"))
@@ -346,7 +401,14 @@ struct PlaylistView: View {
         .padding(12)
     }
 
-    private var entries: [PlaylistStore.Entry] { showsActive ? store.active.items : [] }
+    private var entries: [PlaylistStore.Entry] {
+        let all = showsAll ? index.entries(allFilter) : showsActive ? store.active.items : []
+        let words = search.split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return all }
+        return all.filter { entry in
+            words.allSatisfy { entry.title.localizedCaseInsensitiveContains($0) || entry.source.localizedCaseInsensitiveContains($0) }
+        }
+    }
 
     /// The items in the chosen view mode.
     @ViewBuilder
@@ -363,7 +425,10 @@ struct PlaylistView: View {
                         .itemProvider { NSItemProvider(object: Drag.entries(dragged(entry.id)) as NSString) }
                         .tag(entry.id)
                     }
-                    .onMove { store.move(from: $0, to: $1) }
+                    .onMove(perform: showsAll || !search.isEmpty ? nil : { store.move(from: $0, to: $1) })
+                }
+                .task(id: showsAll ? allFilter.rawValue : nil) {
+                    if showsAll { await index.fetchMissingTitles(entries) }  // YouTube titles found on disk only
                 }
                 .contextMenu(forSelectionType: UUID.self) { ids in
                     entryMenu(ids)
@@ -380,8 +445,53 @@ struct PlaylistView: View {
     /// The items' context menu (all view modes).
     @ViewBuilder
     private func entryMenu(_ ids: Set<UUID>) -> some View {
+        if showsAll { allEntryMenu(ids) } else { listEntryMenu(ids) }
+    }
+
+    /// In "All Items": open, put in a playlist, see which playlists hold it, hide one that is in none.
+    @ViewBuilder
+    private func allEntryMenu(_ ids: Set<UUID>) -> some View {
+        let chosen = entries.filter { ids.contains($0.id) }
         Button(tr("열기", "Open")) { open(ids) }.disabled(ids.count != 1)
-        Button(tr("재생 목록에서 빼기", "Remove from Playlist")) { remove(ids) }.disabled(ids.isEmpty)
+        Menu(tr("재생 목록에 추가", "Add to Playlist")) {
+            ForEach(store.languages, id: \.self) { category in
+                Menu(category) {
+                    ForEach(store.playlists(in: category)) { list in
+                        Button(list.name) {
+                            if store.append(chosen, to: list.id) == 0 { NSSound.beep() }
+                        }
+                    }
+                }
+            }
+        }
+        .disabled(chosen.isEmpty)
+        if chosen.count == 1, let entry = chosen.first {
+            let lists = index.playlists(containing: entry.source)
+            Menu(tr("포함된 재생 목록", "In Playlists")) {
+                ForEach(lists) { list in
+                    Button("\(list.language ?? "") › \(list.name)") {
+                        language = list.language ?? store.languages[0]
+                        store.activeID = list.id
+                        if let e = list.items.first(where: { $0.source == entry.source }) { selection = [e.id] }
+                    }
+                }
+            }
+            .disabled(lists.isEmpty)
+        }
+        Divider()
+        Button(tr("삭제…", "Delete…")) { confirmDeleteItems(ids) }.disabled(chosen.isEmpty)
+        Button(tr("모든 항목에서 숨기기", "Hide from All Items")) {
+            index.hide(chosen.filter { index.playlists(containing: $0.source).isEmpty }.map(\.source))
+            selection = []
+        }
+        .disabled(!chosen.contains { index.playlists(containing: $0.source).isEmpty })
+    }
+
+    @ViewBuilder
+    private func listEntryMenu(_ ids: Set<UUID>) -> some View {
+        Button(tr("열기", "Open")) { open(ids) }.disabled(ids.count != 1)
+        Button(tr("재생 목록에서 제거", "Remove from Playlist")) { remove(ids) }.disabled(ids.isEmpty)
+        Button(tr("삭제…", "Delete…")) { confirmDeleteItems(ids) }.disabled(ids.isEmpty)
         Divider()
         // Study status: a check on the one all the chosen items have.
         let chosen = entries.filter { ids.contains($0.id) }
@@ -489,6 +599,7 @@ struct PlaylistView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { selection = [] }  // a click on the empty space clears the selection
+        .contextMenu { entryMenu(selection) }  // on the empty space: the selected items, Add Link…
     }
 
     private func thumbnailCell(_ entry: PlaylistStore.Entry) -> some View {
@@ -524,6 +635,7 @@ struct PlaylistView: View {
         .background(selected ? Color.accentColor.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 8))
         .opacity(source?.isMissing == true ? 0.4 : 1)
         .contentShape(Rectangle())
+        .contextMenu { entryMenu(dragged(entry.id)) }
         .help(entry.title)
         .gesture(TapGesture(count: 2).onEnded {
             selection = [entry.id]
@@ -536,9 +648,6 @@ struct PlaylistView: View {
             }
         }))
         .onDrag { NSItemProvider(object: Drag.entries(dragged(entry.id)) as NSString) }
-        .contextMenu {
-            entryMenu(dragged(entry.id))
-        }
     }
 
     private func row(_ entry: PlaylistStore.Entry) -> some View {
@@ -559,12 +668,37 @@ struct PlaylistView: View {
 
     @discardableResult
     private func open(_ ids: Set<UUID>) -> Bool {
-        guard ids.count == 1, let entry = store.active.items.first(where: { ids.contains($0.id) }) else { return false }
+        guard ids.count == 1, let entry = entries.first(where: { ids.contains($0.id) }) else { return false }
         model.openPlaylistEntry(entry)  // a missing file is reported instead, and the window stays
         return entry.mediaSource?.isMissing == false
     }
 
+    /// Delete…: asks once, then the items and every file kept for them go (`MediaIndex.delete`).
+    private func confirmDeleteItems(_ ids: Set<UUID>) {
+        let chosen = entries.filter { ids.contains($0.id) }
+        let sources = chosen.compactMap(\.mediaSource)
+        guard !sources.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = chosen.count == 1
+            ? tr("'\(chosen[0].title)'을(를) 삭제할까요?", "Delete '\(chosen[0].title)'?")
+            : tr("항목 \(chosen.count)개를 삭제할까요?", "Delete \(chosen.count) items?")
+        alert.informativeText = MediaIndex.deletionNote(sources)
+        alert.addButton(withTitle: tr("삭제", "Delete"))
+        alert.addButton(withTitle: tr("취소", "Cancel"))
+        alert.buttons[0].hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let failed = index.delete(sources)
+        selection = []
+        if failed.isEmpty {
+            model.infoMessage = tr("\(sources.count)개 항목을 삭제했습니다(휴지통에서 되살릴 수 있습니다).",
+                                   "Deleted \(sources.count) items (they can be restored from the Trash).")
+        } else {
+            model.errorMessage = tr("일부 파일을 지우지 못했습니다:\n", "Some files could not be deleted:\n") + failed.joined(separator: "\n")
+        }
+    }
+
     private func remove(_ ids: Set<UUID>) {
+        guard !showsAll else { NSSound.beep(); return }
         store.remove(ids)
         selection.subtract(ids)
     }
@@ -589,13 +723,43 @@ struct PlaylistView: View {
     /// Links (and file paths) copied as text, one per line, or copied URLs.
     /// ⌘V: adds the copied links straight away.
     private func pasteLinks() {
-        guard showsActive else { NSSound.beep(); return }  // an empty category: no list to paste into
         let board = NSPasteboard.general
         var urls = (board.readObjects(forClasses: [NSURL.self]) as? [URL]) ?? []
+        let text = ([board.string(forType: .string) ?? ""] + urls.map(\.absoluteString)).joined(separator: "\n")
+        // A YouTube playlist link becomes a playlist of its own in this category (the active list's in All Items).
+        if importPlaylists(in: text) { return }
+        guard showsActive else { NSSound.beep(); return }  // an empty category: no list to paste into
         urls += Self.links(in: board.string(forType: .string) ?? "")
         if !add(urls) {
             NSSound.beep()  // nothing usable, or all already listed
         }
+    }
+
+    /// YouTube playlist links in some text: each becomes a playlist named after it in the shown category (only new
+    /// videos are added to a list of that name). Returns false when there are none.
+    private func importPlaylists(in text: String) -> Bool {
+        var seen = Set<String>()
+        let links = text.split(whereSeparator: { $0.isNewline || $0 == " " }).map(String.init)
+            .filter { MediaSource.youtubePlaylistID(in: $0).map { seen.insert($0).inserted } ?? false }
+        guard !links.isEmpty else { return false }
+        let category = language.isEmpty || showsAll ? (store.active.language ?? store.languages[0]) : language
+        model.infoMessage = tr("YouTube 재생 목록을 읽는 중…", "Reading the YouTube playlist…")
+        for link in links {
+            Task {
+                do {
+                    if let done = try await PlaylistImport.add(link, category: category) {
+                        model.infoMessage = done.message
+                        store.activeID = done.playlist  // show it
+                    } else {
+                        model.infoMessage = nil
+                    }
+                } catch {
+                    model.errorMessage = tr("재생 목록을 추가하지 못했습니다: \(error.localizedDescription)",
+                                            "Couldn't add the playlist: \(error.localizedDescription)")
+                }
+            }
+        }
+        return true
     }
 
     /// Add Link…: the ⌘U sheet, filled in from the clipboard.

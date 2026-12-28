@@ -38,6 +38,16 @@ enum MediaSource: Hashable, Sendable {
         return String(text[r])
     }
 
+    /// The playlist ID in a YouTube playlist link (`playlist?list=`), nil for a video link (a `watch?v=…&list=…`
+    /// link is the video).
+    static func youtubePlaylistID(in s: String) -> String? {
+        let text = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.contains("youtu"), youtubeID(in: text) == nil,
+              let list = URLComponents(string: text)?.queryItems?.first(where: { $0.name == "list" })?.value,
+              list.range(of: #"^[\w-]{10,}$"#, options: .regularExpression) != nil else { return nil }
+        return list
+    }
+
     /// The show and (for an episode link) episode IDs in an Apple Podcasts link:
     /// `https://podcasts.apple.com/<country>/podcast/<slug>/id<show>?i=<episode>`.
     static func podcastIDs(in s: String) -> (show: String, episode: String?)? {
