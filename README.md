@@ -35,9 +35,11 @@ open CutRepeater.app
    - **연속 재생**: 구분선을 무시하고 계속 재생한다.
    - **반복 재생**: 구분선을 만나면 멈추고 그 문장의 처음으로 돌아간다. Space를 누를 때마다 같은 문장을 다시 듣는다. ↓ / D로 다음 문장으로 넘어가면 바로 재생된다.
 
+**아이폰 앱과 동기화**: 파일 메뉴 → 아이폰 앱과 동기화는 모든 재생 목록 항목의 구분선·자막·파형·북마크·X·위치·학습 상태를 iCloud Drive의 `CutRepeater` 폴더와 양방향으로 맞춘다(항목마다 나중에 고친 쪽이 이긴다). YouTube는 링크만, 팟캐스트·로컬 파일은 오디오·영상 파일도 함께 간다. 한 번 동기화한 뒤로는 앱을 켤 때와 끌 때 자동으로 한다. 맥에서 한 번도 열지 않은 항목은 빠진다. 아이폰 앱은 `iOS/`에 있다(Xcode로 빌드, 아래 개발 참고). 처음에 iCloud Drive의 `CutRepeater` 폴더를 고르면 재생 목록이 나오고, 반복·연속 재생, 영상 위 자막, 리모컨과 같은 제스처 판과 가린 문장 목록(두 손가락 좌우 쓸기로 오감), 북마크·X, 잠금 화면·에어팟 조작을 쓸 수 있다. YouTube는 아이폰이 직접 스트림으로 재생한다.
+
 **아이폰 리모컨**: 파일 메뉴 → 아이폰 리모컨…에서 켜고, 아이폰(같은 Wi-Fi)의 카메라로 QR을 찍어 Safari로 연다. 공유 → 홈 화면에 추가 하면 앱처럼 전체 화면으로 열린다.
 - 화면 위 1/3: 연속/반복 재생 전환, 현재 문장 북마크(B) 버튼. 북마크된 문장이면 녹색이다.
-- 화면 아래 2/3: 탭 = 재생/정지(Space), 두 번 탭 = 화면 자막 켬/끔(V), 왼쪽으로 쓸기 = 이전 문장(A), 오른쪽으로 쓸기 = 다음 문장(D), 위로 쓸기 = 현재 문장 처음부터(S).
+- 화면 아래 2/3: 탭 = 재생/정지(Space), 두 번 탭 = 화면 자막 켬/끔(V), 왼쪽으로 쓸기 = 다음 문장(D), 오른쪽으로 쓸기 = 이전 문장(A), 위로 쓸기 = 현재 문장 처음부터(S).
 - Safari 주소창 없이 쓰려면 홈 화면에 추가한 아이콘으로 연다(iOS 26은 "웹 앱으로 열기"가 켜져 있어야 한다).
 - 처음 켤 때 macOS가 들어오는 연결을 허용할지 물으면 허용한다. 켜져 있으면 상태 표시줄에 아이폰 아이콘이 보인다.
 
@@ -169,6 +171,9 @@ swift scripts/make_icon.swift                                  # 앱 아이콘 �
 | `Sources/CutRepeater/WhisperService.swift` | faster-whisper 백그라운드 받아쓰기 |
 | `Sources/CutRepeater/RecentStore.swift` | 최근 항목 |
 | `Sources/CutRepeater/ContentView.swift` | 창 레이아웃, 왼쪽 패널, 키보드 처리 |
+| `iOS/project.yml`, `iOS/CutRepeaterPhone/` | 아이폰 앱(xcodegen, 공용 소스 함께 컴파일) |
+| `Sources/CutRepeater/PhoneFormat.swift` | 아이폰과 주고받는 파일 형식 |
+| `Sources/CutRepeater/PhoneSync.swift` | 아이폰과 동기화(iCloud Drive 폴더) |
 | `Sources/CutRepeater/RemoteServer.swift`, `RemotePage.swift`, `RemoteView.swift` | 아이폰 리모컨 서버, 페이지, 설정 시트 |
 | `Sources/CutRepeater/FFmpeg.swift` | ffmpeg/ffprobe 실행 래퍼 |
 
