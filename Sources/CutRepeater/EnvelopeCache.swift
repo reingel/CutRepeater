@@ -49,7 +49,9 @@ enum EnvelopeCache {
         return env
     }
 
-    static func decode(_ data: Data) -> Envelope? {
+    /// `samples: false` leaves out the 8 kHz samples (and the block levels built from them): enough for
+    /// levels and peaks, and much quicker for a long file (the iPhone's waveform strip).
+    static func decode(_ data: Data, samples withSamples: Bool = true) -> Envelope? {
         let headerBytes = headerCount * 4
         guard data.count >= headerBytes else { return nil }
         let h: [UInt32] = data.withUnsafeBytes { raw in
@@ -73,7 +75,7 @@ enum EnvelopeCache {
             }
             let db = read(nDb, Float.self)
             let peak = read(nPeak, Float.self)
-            let samples = read(nSamples, Int16.self)
+            let samples = withSamples ? read(nSamples, Int16.self) : []
             return Envelope(db: db, peak: peak, samples: samples)
         }
     }

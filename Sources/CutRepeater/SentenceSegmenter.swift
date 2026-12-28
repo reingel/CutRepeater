@@ -142,10 +142,15 @@ enum SentenceSegmenter {
         return ends * 40 < words.count
     }
 
+    /// "en-US" → "en", "ja-orig" → "ja".
+    static func baseLanguage(_ code: String) -> String {
+        String(code.split(separator: "-").first ?? Substring(code)).lowercased()
+    }
+
     /// Languages written without spaces between words.
     static func joinsWithoutSpaces(_ language: String?) -> Bool {
         guard let language else { return false }
-        return ["ja", "zh", "th"].contains(YouTubeService.baseLanguage(language))
+        return ["ja", "zh", "th"].contains(baseLanguage(language))
     }
 
     // MARK: Languages without spaces
@@ -180,7 +185,7 @@ enum SentenceSegmenter {
 
     static func hints(_ words: [TimedWord], language: String?) -> Hints? {
         guard joinsWithoutSpaces(language), let language else { return nil }
-        let base = YouTubeService.baseLanguage(language)
+        let base = baseLanguage(language)
         let text = words.map(\.text).joined()
         // Word boundaries, as UTF-16 offsets.
         let tokenizer = NLTokenizer(unit: .word)

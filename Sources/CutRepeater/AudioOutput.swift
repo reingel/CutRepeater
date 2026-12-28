@@ -1,5 +1,9 @@
-import CoreAudio
 import Foundation
+#if os(macOS)
+import CoreAudio
+#else
+import AVFoundation
+#endif
 
 /// The default output device's latency: how long a sample takes from the player to the speaker.
 /// Bluetooth headphones report ~170 ms, built-in speakers a few ms. Repeat mode stops that much
@@ -9,6 +13,10 @@ enum AudioOutput {
     /// Read each time: the device can change (headphones connect) while the app runs.
     static func latency() -> Double {
         if let s = ProcessInfo.processInfo.environment["CUTREPEATER_STOP_LEAD"], let v = Double(s) { return v }  // dev
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        return min(max(session.outputLatency + session.ioBufferDuration, 0), 0.4)
+        #else
         guard let device = uint32(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice,
                                   kAudioObjectPropertyScopeGlobal) else { return 0 }
         let out = kAudioDevicePropertyScopeOutput
@@ -20,7 +28,10 @@ enum AudioOutput {
             frames += uint32(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal) ?? 0
         }
         return min(max(Double(frames) / rate, 0), 0.4)
+        #endif
     }
+
+    #if os(macOS)
 
     private static func address(_ selector: AudioObjectPropertySelector,
                                 _ scope: AudioObjectPropertyScope) -> AudioObjectPropertyAddress {
@@ -51,4 +62,5 @@ enum AudioOutput {
         guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &streams) == noErr else { return nil }
         return streams.first
     }
+    #endif
 }
