@@ -37,6 +37,7 @@ final class RecentStore {
         items.insert(Item(source: key, title: title, openedAt: Date()), at: 0)
         if items.count > Self.limit { items.removeLast(items.count - Self.limit) }
         save()
+        MediaIndex.shared.remember(source, title: title)
     }
 
     func remove(_ source: MediaSource) {

@@ -62,6 +62,8 @@ final class PlaylistStore {
     static let key = "playlists"
     static let activeKey = "activePlaylist"
     static let languagesKey = "playlistLanguages"
+    /// IDs of the iPhone's category / playlist edits already applied (`applyPhoneEdits`).
+    static let appliedEditsKey = "phoneEditsApplied"
 
     /// The playlist window's left column (UserDefaults `playlistLanguages`).
     private(set) var languages: [String] = [] {
@@ -103,6 +105,114 @@ final class PlaylistStore {
 
     var active: Playlist { playlists.first { $0.id == activeID } ?? playlists[0] }
     private var activeIndex: Int { playlists.firstIndex { $0.id == activeID } ?? 0 }
+
+    /// Study statuses changed on the iPhone (`PhoneSync.importLibrary`), by entry ID. Returns how many changed.
+    @discardableResult
+    func mergeStatuses(_ statuses: [UUID: StudyStatus?]) -> Int {
+        var changed = 0
+        for l in playlists.indices {
+            for e in playlists[l].items.indices {
+                let entry = playlists[l].items[e]
+                if let status = statuses[entry.id], status != entry.status {
+                    playlists[l].items[e].status = status
+                    changed += 1
+                }
+            }
+        }
+        if changed > 0 { save() }
+        return changed
+    }
+
+    /// Items the iPhone added to or removed from playlists. Adding an item a list has already, or removing one it
+    /// no longer has, does nothing, so a change seen twice is harmless. Returns how many changed.
+    @discardableResult
+    func applyPhoneChanges(_ changes: [PhoneFormat.ListChange]) -> Int {
+        var changed = 0
+        for change in changes {
+            if change.kind == .delete { changed += removeEverywhere(change.entry.source); continue }
+            guard let l = playlists.firstIndex(where: { $0.id == change.playlist }) else { continue }
+            switch change.kind {
+            case .add:
+                guard !playlists[l].items.contains(where: { $0.source == change.entry.source || $0.id == change.entry.id }) else { continue }
+                playlists[l].items.append(change.entry)
+                changed += 1
+            case .delete:
+                changed += removeEverywhere(change.entry.source)
+            case .remove:
+                let before = playlists[l].items.count
+                playlists[l].items.removeAll { $0.id == change.entry.id }
+                changed += before - playlists[l].items.count
+            }
+        }
+        if changed > 0 { save() }
+        return changed
+    }
+
+    /// A YouTube playlist's videos as a playlist named after it in `category` (made if missing). If a list of that
+    /// name is there already, only the videos it lacks are added. The active list stays as it is.
+    @discardableResult
+    func addYouTubePlaylist(name: String, category: String, videos: [(id: String, title: String, duration: Double?)])
+        -> (id: UUID, added: Int, created: Bool) {
+        if !languages.contains(category) { languages.append(category) }
+        var created = false
+        let index: Int
+        if let i = playlists.firstIndex(where: { $0.name == name && $0.language == category }) {
+            index = i
+        } else {
+            playlists.append(Playlist(name: name, language: category))
+            index = playlists.count - 1
+            created = true
+        }
+        var added = 0
+        for video in videos {
+            let key = MediaSource.youtube(id: video.id).persistString
+            guard !playlists[index].items.contains(where: { $0.source == key }) else { continue }
+            playlists[index].items.append(Entry(source: key, title: video.title, duration: video.duration))
+            added += 1
+        }
+        save()
+        return (playlists[index].id, added, created)
+    }
+
+    /// Categories and playlists made, renamed or deleted on the iPhone, in order. Each does nothing when already
+    /// done (or no longer possible), and each is applied once (by ID), so seeing an edit twice is harmless. Returns how many changed something.
+    @discardableResult
+    func applyPhoneEdits(_ edits: [PhoneFormat.ListEdit]) -> Int {
+        var changed = 0
+        var applied = UserDefaults.standard.stringArray(forKey: Self.appliedEditsKey) ?? []
+        defer { UserDefaults.standard.set(Array(applied.suffix(500)), forKey: Self.appliedEditsKey) }
+        for edit in edits where !applied.contains(edit.id.uuidString) {
+            applied.append(edit.id.uuidString)
+            let name = edit.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            switch edit.kind {
+            case .newCategory:
+                if let category = edit.category, addLanguage(category) { changed += 1 }
+            case .renameCategory:
+                guard let old = edit.category, languages.contains(old), !name.isEmpty, !languages.contains(name) else { continue }
+                renameLanguage(old, to: name)
+                changed += 1
+            case .deleteCategory:
+                guard let category = edit.category, languages.contains(category), languages.count > 1 else { continue }
+                deleteLanguage(category)
+                changed += 1
+            case .newPlaylist:
+                guard let id = edit.playlist, !playlists.contains(where: { $0.id == id }), let category = edit.category else { continue }
+                if !languages.contains(category) { languages.append(category) }
+                playlists.append(Playlist(id: id, name: name.isEmpty ? Self.defaultName(playlists.count + 1) : name, language: category))
+                save()
+                changed += 1
+            case .renamePlaylist:
+                guard let id = edit.playlist, !name.isEmpty, let list = playlists.first(where: { $0.id == id }), list.name != name else { continue }
+                rename(id, to: name)
+                changed += 1
+            case .deletePlaylist:
+                guard let id = edit.playlist, playlists.contains(where: { $0.id == id }) else { continue }
+                delete(id)
+                changed += 1
+            }
+        }
+        return changed
+    }
 
     // MARK: Lists
 
@@ -202,6 +312,32 @@ final class PlaylistStore {
         return true
     }
 
+    /// Copies of entries (new IDs) at the end of a list, leaving out those it has already. Returns how many.
+    @discardableResult
+    func append(_ entries: [Entry], to target: UUID) -> Int {
+        guard let t = playlists.firstIndex(where: { $0.id == target }) else { return 0 }
+        var added = 0
+        for entry in entries where !playlists[t].items.contains(where: { $0.source == entry.source }) {
+            playlists[t].items.append(Entry(source: entry.source, title: entry.title, duration: entry.duration, status: entry.status))
+            added += 1
+        }
+        if added > 0 { save() }
+        return added
+    }
+
+    /// Takes an item out of every playlist (it is being deleted). Returns how many entries went.
+    @discardableResult
+    func removeEverywhere(_ source: String) -> Int {
+        var removed = 0
+        for i in playlists.indices {
+            let before = playlists[i].items.count
+            playlists[i].items.removeAll { $0.source == source }
+            removed += before - playlists[i].items.count
+        }
+        if removed > 0 { save() }
+        return removed
+    }
+
     func remove(_ ids: Set<UUID>) {
         playlists[activeIndex].items.removeAll { ids.contains($0.id) }
         save()
@@ -254,10 +390,17 @@ final class PlaylistStore {
         return active.items.firstIndex { $0.source == key }
     }
 
+    /// Told the lists on every save (the Mac's `MediaIndex` remembers every item ever listed).
+    static var onSave: (([Playlist]) -> Void)?
+    /// Counts saves, so the Mac's phone watch sends playlist changes (`ProjectModel.syncChangedItems`).
+    @ObservationIgnored private(set) var revision = 0
+
     private func save() {
+        revision += 1
         if let data = try? JSONEncoder().encode(playlists) {
             UserDefaults.standard.set(data, forKey: Self.key)
         }
+        Self.onSave?(playlists)
     }
 }
 

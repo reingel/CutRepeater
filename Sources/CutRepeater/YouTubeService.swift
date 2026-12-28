@@ -257,9 +257,7 @@ enum YouTubeService {
         var sourceTag: String { (isAuto ? "auto:" : "youtube:") + language }
     }
 
-    static func baseLanguage(_ code: String) -> String {
-        String(code.split(separator: "-").first ?? Substring(code)).lowercased()
-    }
+    static func baseLanguage(_ code: String) -> String { SentenceSegmenter.baseLanguage(code) }
 
     static func chooseCaptions(_ video: YouTubeVideo) -> CaptionChoice? {
         let origAuto = video.autoSubtitles.filter { $0.hasSuffix("-orig") }

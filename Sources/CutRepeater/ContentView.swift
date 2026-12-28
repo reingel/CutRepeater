@@ -60,6 +60,7 @@ struct ContentView: View {
             if env["CUTREPEATER_OPEN"] == nil {
                 model.openLastFile()  // continue where the last session left off
             }
+            model.syncWithPhone(quiet: true)  // once synced before: take what changed on the iPhone
             if let path = env["CUTREPEATER_OPEN"] {
                 model.open(MediaSource(string: path) ?? .file(URL(fileURLWithPath: path)))
                 // dev: CUTREPEATER_REPEAT=1|0 sets the mode, CUTREPEATER_PLAY=<n> plays sentence n once loaded.
@@ -83,6 +84,7 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             model.flushSave()
+            model.syncWithPhoneAtQuit()
         }
         .dropDestination(for: URL.self) { urls, _ in
             // A YouTube or Apple Podcasts link dragged from the browser, or a media file.
@@ -918,19 +920,23 @@ struct LinkOpenSheet: View {
     @ViewState private var text = ""
     @FocusState private var focused: Bool
 
+    /// A YouTube playlist link is taken by both: it becomes a playlist of its own (`PlaylistImport`).
     private static func isLink(_ s: String, adding: Bool) -> Bool {
-        adding ? MediaSource(string: s) != nil && MediaSource(string: s)?.fileURL == nil
-               : MediaSource.podcastIDs(in: s) != nil || MediaSource.youtubeID(in: s) != nil
+        if MediaSource.youtubePlaylistID(in: s) != nil { return true }
+        return adding ? MediaSource(string: s) != nil && MediaSource(string: s)?.fileURL == nil
+                      : MediaSource.podcastIDs(in: s) != nil || MediaSource.youtubeID(in: s) != nil
     }
     private var valid: Bool { Self.isLink(text, adding: adding) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(adding ? tr("재생 목록에 링크 추가", "Add Link to Playlist") : tr("링크 열기", "Open Link")).font(.headline)
-            Text(adding ? tr("YouTube 영상 링크(또는 ID)나 Apple 팟캐스트 에피소드 링크를 붙여넣으세요. 지금 재생 목록 끝에 추가되고, 제목은 처음 열 때 채워집니다.",
-                             "Paste a YouTube video link (or ID) or an Apple Podcasts episode link. It goes to the end of the playlist; its title is filled in when first opened.")
-                 : tr("YouTube 영상 링크(또는 ID)나 Apple 팟캐스트 링크를 붙여넣으세요. YouTube는 내려받지 않고 재생하고, 팟캐스트 에피소드는 한 번 내려받아 둡니다. 팟캐스트 프로그램 링크면 에피소드 목록이 나옵니다.",
-                    "Paste a YouTube video link (or ID) or an Apple Podcasts link. YouTube plays without downloading; a podcast episode is downloaded once and kept. A podcast show link brings up its episodes."))
+            Text((adding ? tr("YouTube 영상 링크(또는 ID)나 Apple 팟캐스트 에피소드 링크를 붙여넣으세요. 지금 재생 목록 끝에 추가되고, 제목은 처음 열 때 채워집니다.",
+                              "Paste a YouTube video link (or ID) or an Apple Podcasts episode link. It goes to the end of the playlist; its title is filled in when first opened.")
+                  : tr("YouTube 영상 링크(또는 ID)나 Apple 팟캐스트 링크를 붙여넣으세요. YouTube는 내려받지 않고 재생하고, 팟캐스트 에피소드는 한 번 내려받아 둡니다. 팟캐스트 프로그램 링크면 에피소드 목록이 나옵니다.",
+                     "Paste a YouTube video link (or ID) or an Apple Podcasts link. YouTube plays without downloading; a podcast episode is downloaded once and kept. A podcast show link brings up its episodes."))
+                 + tr(" YouTube 재생 목록 링크는 같은 이름의 재생 목록으로 모든 영상을 추가합니다.",
+                      " A YouTube playlist link adds all its videos as a playlist of the same name."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -938,6 +944,11 @@ struct LinkOpenSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 .onSubmit { if valid { onOpen(text) } }
+            if MediaSource.youtubePlaylistID(in: text) != nil {
+                Label(tr("YouTube 재생 목록: 같은 이름의 재생 목록을 만들어 모든 영상을 추가합니다.",
+                         "YouTube playlist: a playlist of the same name is made with all its videos."), systemImage: "list.bullet.rectangle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if !text.isEmpty && !valid {
                 Text(adding ? tr("YouTube 영상이나 Apple 팟캐스트 에피소드 링크로 보이지 않습니다.", "That doesn't look like a YouTube video or Apple Podcasts episode link.")
                             : tr("YouTube나 Apple 팟캐스트 링크로 보이지 않습니다.", "That doesn't look like a YouTube or Apple Podcasts link."))
@@ -946,7 +957,7 @@ struct LinkOpenSheet: View {
             HStack {
                 Spacer()
                 Button(tr("취소", "Cancel"), role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
-                Button(adding ? tr("추가", "Add") : tr("열기", "Open")) { if valid { onOpen(text) } }
+                Button(adding || MediaSource.youtubePlaylistID(in: text) != nil ? tr("추가", "Add") : tr("열기", "Open")) { if valid { onOpen(text) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!valid)
             }

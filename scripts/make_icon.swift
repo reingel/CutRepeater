@@ -1,4 +1,5 @@
-// Draws the app icon and writes Resources/AppIcon.icns.
+// Draws the app icon and writes Resources/AppIcon.icns, and the iPhone app's full-bleed icon
+// (iOS/CutRepeaterPhone/Assets.xcassets/AppIcon.appiconset/AppIcon.png).
 // Run: swift scripts/make_icon.swift   (from the project root)
 import AppKit
 
@@ -14,8 +15,9 @@ func color(_ hex: UInt32, _ a: CGFloat = 1) -> NSColor {
             blue: CGFloat(hex & 0xFF) / 255, alpha: a)
 }
 
-/// Draws on a 1024×1024 canvas (scaled to `px`).
-func render(px: Int) -> Data {
+/// Draws on a 1024×1024 canvas (scaled to `px`). `fullBleed`: the tile fills the square with no rounded
+/// corners or shadow (iOS rounds the corners itself).
+func render(px: Int, fullBleed: Bool = false) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -23,12 +25,18 @@ func render(px: Int) -> Data {
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let ctx = NSGraphicsContext.current!.cgContext
     ctx.scaleBy(x: CGFloat(px) / 1024, y: CGFloat(px) / 1024)
+    if fullBleed {  // the 824pt tile scaled up to the whole square
+        ctx.scaleBy(x: 1024 / 824, y: 1024 / 824)
+        ctx.translateBy(x: -100, y: -100)
+    }
 
     // Background tile (macOS grid: 824pt tile centred in 1024 with a soft shadow).
     let tile = NSRect(x: 100, y: 100, width: 824, height: 824)
-    let tilePath = NSBezierPath(roundedRect: tile, xRadius: 185, yRadius: 185)
+    let tilePath = fullBleed ? NSBezierPath(rect: tile) : NSBezierPath(roundedRect: tile, xRadius: 185, yRadius: 185)
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 28, color: NSColor.black.withAlphaComponent(0.35).cgColor)
+    if !fullBleed {
+        ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 28, color: NSColor.black.withAlphaComponent(0.35).cgColor)
+    }
     color(0x1B2033).setFill()
     tilePath.fill()
     ctx.restoreGState()
@@ -88,6 +96,25 @@ for size in [16, 32, 128, 256, 512] {
     try render(px: size * 2).write(to: iconset.appendingPathComponent("icon_\(size)x\(size)@2x.png"))
 }
 try render(px: 1024).write(to: outDir.appendingPathComponent("AppIcon.png"))
+
+// iPhone: one 1024 px opaque PNG (no alpha channel, as the App Store wants).
+let iosDir = root.appendingPathComponent("iOS/CutRepeaterPhone/Assets.xcassets/AppIcon.appiconset")
+try FileManager.default.createDirectory(at: iosDir, withIntermediateDirectories: true)
+let full = NSBitmapImageRep(data: render(px: 1024, fullBleed: true))!.cgImage!
+let opaque = CGContext(data: nil, width: 1024, height: 1024, bitsPerComponent: 8, bytesPerRow: 0,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+opaque.draw(full, in: CGRect(x: 0, y: 0, width: 1024, height: 1024))
+try NSBitmapImageRep(cgImage: opaque.makeImage()!).representation(using: .png, properties: [:])!
+    .write(to: iosDir.appendingPathComponent("AppIcon.png"))
+try Data("""
+{
+  "images" : [ { "filename" : "AppIcon.png", "idiom" : "universal", "platform" : "ios", "size" : "1024x1024" } ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}
+""".utf8).write(to: iosDir.appendingPathComponent("Contents.json"))
+try Data(#"{ "info" : { "author" : "xcode", "version" : 1 } }"#.utf8)
+    .write(to: iosDir.deletingLastPathComponent().appendingPathComponent("Contents.json"))
+print("Wrote iOS/CutRepeaterPhone/Assets.xcassets")
 
 let p = Process()
 p.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")

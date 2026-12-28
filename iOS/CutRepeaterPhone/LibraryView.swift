@@ -1,0 +1,508 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The library on one screen: category chips, the category's playlists as cards, the chosen playlist's items
+/// (thumbnail, length, progress, study status; long press to change it), and the playing item as a pill.
+struct LibraryView: View {
+    @Bindable private var store = LibraryStore.shared
+    @State private var picking = false
+    @State private var playing = false
+    @AppStorage("libraryCategory") private var category = ""
+    @AppStorage("libraryPlaylist") private var playlistID = ""
+    /// Category and playlist edits (long press menus), as in the Mac's playlist window.
+    @State private var naming: Naming?
+    @State private var nameText = ""
+    @State private var deleting: Deleting?
+    @State private var emptyMenu = false
+    @State private var deletingItem: (entry: PlaylistStore.Entry, playlist: UUID)?
+
+    enum Naming {
+        case newCategory, renameCategory(String), newPlaylist(category: String), renamePlaylist(UUID)
+        var title: String {
+            switch self {
+            case .newCategory: tr("새 분류", "New Category")
+            case .renameCategory: tr("분류 이름 바꾸기", "Rename Category")
+            case .newPlaylist: tr("새 재생 목록", "New Playlist")
+            case .renamePlaylist: tr("재생 목록 이름 바꾸기", "Rename Playlist")
+            }
+        }
+    }
+
+    enum Deleting {
+        case category(String), playlist(UUID)
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Theme.ground.ignoresSafeArea()
+            if store.folder == nil {
+                empty(tr("폴더를 고르세요", "Choose the Folder"),
+                      tr("iCloud Drive의 CutRepeater 폴더를 고르세요. 맥의 파일 메뉴 → 아이폰 앱과 동기화가 만든 폴더입니다.",
+                         "Choose the CutRepeater folder in iCloud Drive, made by File ▸ Sync with iPhone App on the Mac."),
+                      button: true)
+            } else if let error = store.errorMessage, store.library == nil {
+                empty(tr("목록이 없습니다", "No Playlists"), error, button: false)
+            } else {
+                content
+            }
+            MiniPlayer { playing = true }
+                .padding(.horizontal, 16).padding(.bottom, 8)
+        }
+        .overlay(alignment: .top) {
+            if store.library != nil, let error = store.errorMessage {
+                Toast(text: error).padding(.top, 8).padding(.horizontal, 16)
+                    .onTapGesture { store.errorMessage = nil }
+                    .task(id: error) {
+                        try? await Task.sleep(for: .seconds(4))
+                        if store.errorMessage == error { store.errorMessage = nil }
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: store.errorMessage)
+        .preferredColorScheme(.dark)
+        .tint(Theme.accent)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result { store.choose(url) }
+        }
+        // A clear presentation: pulled down, the player shows the library behind it.
+        .fullScreenCover(isPresented: $playing) { PlayerScreen().presentationBackground(.clear) }
+        .alert(naming?.title ?? "", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField(tr("이름", "Name"), text: $nameText)
+            Button(tr("취소", "Cancel"), role: .cancel) { naming = nil }
+            Button(tr("확인", "OK")) { commitName() }
+        }
+        .alert(deleteTitle, isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button(tr("취소", "Cancel"), role: .cancel) { deleting = nil }
+            Button(tr("삭제", "Delete"), role: .destructive) { commitDelete() }
+        } message: {
+            Text(deleteMessage)
+        }
+        .alert(tr("'\(deletingItem?.entry.title ?? "")'을(를) 삭제할까요?", "Delete '\(deletingItem?.entry.title ?? "")'?"),
+               isPresented: Binding(get: { deletingItem != nil }, set: { if !$0 { deletingItem = nil } })) {
+            Button(tr("취소", "Cancel"), role: .cancel) { deletingItem = nil }
+            Button(tr("삭제", "Delete"), role: .destructive) {
+                if let item = deletingItem { store.deleteItem(item.entry, in: item.playlist) }
+                deletingItem = nil
+            }
+        } message: {
+            Text(tr("모든 재생 목록에서 제거하고 이 항목의 파일(구분선·북마크·자막·파형, 팟캐스트 오디오)을 아이폰과 맥에서 모두 지웁니다. 맥의 파일은 휴지통으로 갑니다.",
+                    "It leaves every playlist, and its files (boundaries, bookmarks, subtitles, waveform, podcast audio) are deleted on the iPhone and the Mac. Files on the Mac go to the Trash."))
+        }
+        .confirmationDialog(tr("분류", "Category"), isPresented: $emptyMenu) {
+            Button(tr("새 분류", "New Category")) { ask(.newCategory) }
+        }
+        .task(id: store.library?.exported) { openForTest() }
+    }
+
+    private var content: some View {
+        GeometryReader { geo in
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                chips.padding(.top, 22)
+                playlistCards.padding(.top, 18)
+                if let list = currentPlaylist {
+                    HStack(alignment: .center) {
+                        Text(list.name).font(.system(size: 20, weight: .bold))
+                        Spacer()
+                        Text(tr("길게 눌러 메뉴", "Long press: menu")).font(.footnote).foregroundStyle(Theme.muted)
+                        // A copied YouTube or Apple Podcasts link (PasteButton: no paste permission prompt).
+                        PasteButton(payloadType: String.self) { strings in
+                            let links = strings.flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+                            Task { @MainActor in await store.addLinks(links, to: list.id) }
+                        }
+                        .labelStyle(.titleAndIcon)
+                        .buttonBorderShape(.capsule)
+                        .tint(Theme.accent)
+                        .controlSize(.small)
+                    }
+                    .padding(.top, 26)
+                    items(list).padding(.top, 12)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 110)
+            .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .topLeading)
+            // Empty space (not a chip, card or row): long press for a new category.
+            .background(Color.clear.contentShape(Rectangle()).onLongPressGesture { emptyMenu = true })
+        }
+        .refreshable { store.reload() }
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("CutRepeater").font(.system(size: 30, weight: .bold)).kerning(-0.5)
+                Spacer()
+                IconButton(systemImage: "folder", label: tr("동기화 폴더", "Sync folder"), size: 44, bordered: true) { picking = true }
+            }
+            if let exported = store.library?.exported {
+                Text(tr("맥과 동기화 · ", "Synced with Mac · ") + exported.formatted(date: .abbreviated, time: .shortened))
+                    .font(.footnote.monospacedDigit()).foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
+    private var chips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(store.categories, id: \.self) { name in
+                    Chip(title: name, selected: name == currentCategory) {
+                        category = name
+                        playlistID = store.playlists(in: name).first?.id.uuidString ?? ""
+                    }
+                    .contextMenu {
+                        Button { ask(.newPlaylist(category: name)) } label: {
+                            Label(tr("새 재생 목록", "New Playlist"), systemImage: "plus")
+                        }
+                        Button { ask(.renameCategory(name), text: name) } label: {
+                            Label(tr("이름 바꾸기", "Rename"), systemImage: "pencil")
+                        }
+                        Button(role: .destructive) { deleting = .category(name) } label: {
+                            Label(tr("삭제", "Delete"), systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var playlistCards: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(store.playlists(in: currentCategory)) { list in
+                    let selected = list.id == currentPlaylist?.id
+                    Button { playlistID = list.id.uuidString } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(list.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                            Text(summary(list)).font(.footnote).foregroundStyle(Theme.muted)
+                        }
+                        .frame(minWidth: 130, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 12).fill(Theme.selected)
+                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.accent.opacity(0.45)))
+                            }
+                        }
+                        .glassPanel(cornerRadius: 12)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button { ask(.renamePlaylist(list.id), text: list.name) } label: {
+                            Label(tr("이름 바꾸기", "Rename"), systemImage: "pencil")
+                        }
+                        Button(role: .destructive) { deleting = .playlist(list.id) } label: {
+                            Label(tr("삭제", "Delete"), systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func items(_ list: PlaylistStore.Playlist) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(list.items.enumerated()), id: \.element.id) { i, entry in
+                let sent = store.itemDir(entry) != nil
+                Button {
+                    guard sent else {
+                        // Prepared here (captions, waveform, sentences), then opened.
+                        PhonePreparer.shared.prepare(entry) {
+                            PhonePlayer.shared.open(entry, in: list.id, play: true)
+                            playing = true
+                        }
+                        return
+                    }
+                    PhonePlayer.shared.open(entry, in: list.id, play: true)  // a tap plays at once
+                    playing = true
+                } label: {
+                    EntryRow(entry: entry, sent: sent, progress: store.progress(entry),
+                             preparing: PhonePreparer.shared.stage[entry.source])
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    ForEach(PlaylistStore.StudyStatus.allCases) { status in
+                        Button { store.setStatus(entry.id, to: status) } label: {
+                            Label(status.title, systemImage: entry.studyStatus == status ? "checkmark" : status.systemImage)
+                        }
+                    }
+                    Divider()
+                    Button { store.remove(entry.id, from: list.id) } label: {
+                        Label(tr("재생 목록에서 제거", "Remove from Playlist"), systemImage: "minus.circle")
+                    }
+                    Button(role: .destructive) { deletingItem = (entry, list.id) } label: {
+                        Label(tr("삭제", "Delete"), systemImage: "trash")
+                    }
+                }
+                if i < list.items.count - 1 { Divider().overlay(Color.white.opacity(0.08)) }
+            }
+        }
+        .glassPanel()
+    }
+
+    // MARK: Category and playlist edits
+
+    private func ask(_ what: Naming, text: String = "") {
+        nameText = text
+        naming = what
+    }
+
+    private func commitName() {
+        guard let what = naming else { return }
+        naming = nil
+        switch what {
+        case .newCategory:
+            if store.newCategory(nameText) {
+                category = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                playlistID = ""
+            }
+        case .renameCategory(let old):
+            store.renameCategory(old, to: nameText)
+            if category == old { category = nameText.trimmingCharacters(in: .whitespacesAndNewlines) }
+        case .newPlaylist(let cat):
+            if let id = store.newPlaylist(nameText, in: cat) {
+                category = cat
+                playlistID = id.uuidString
+            }
+        case .renamePlaylist(let id):
+            store.renamePlaylist(id, to: nameText)
+        }
+    }
+
+    private var deleteTitle: String {
+        switch deleting {
+        case .category(let name): tr("'\(name)' 분류를 지울까요?", "Delete the category '\(name)'?")
+        case .playlist(let id): tr("'\(store.playlist(id)?.name ?? "")'을(를) 지울까요?", "Delete '\(store.playlist(id)?.name ?? "")'?")
+        case nil: ""
+        }
+    }
+
+    private var deleteMessage: String {
+        switch deleting {
+        case .category(let name):
+            tr("안의 재생 목록 \(store.playlists(in: name).count)개도 함께 지웁니다(맥에서도). 학습 기록은 남습니다.",
+               "Its \(store.playlists(in: name).count) playlists go too (on the Mac as well). Study data stays.")
+        case .playlist: tr("목록만 지우며(맥에서도) 학습 기록은 남습니다.", "Only the list goes (on the Mac as well); study data stays.")
+        case nil: ""
+        }
+    }
+
+    private func commitDelete() {
+        guard let what = deleting else { return }
+        deleting = nil
+        switch what {
+        case .category(let name): store.deleteCategory(name)
+        case .playlist(let id): store.deletePlaylist(id)
+        }
+    }
+
+    private func summary(_ list: PlaylistStore.Playlist) -> String {
+        let done = list.items.filter { $0.studyStatus == .done }.count
+        return done > 0 ? tr("\(list.items.count)개 · \(done)개 완료", "\(list.items.count) · \(done) done")
+                        : tr("\(list.items.count)개", "\(list.items.count)")
+    }
+
+    private var currentCategory: String {
+        store.categories.contains(category) ? category : store.categories.first ?? ""
+    }
+
+    private var currentPlaylist: PlaylistStore.Playlist? {
+        let lists = store.playlists(in: currentCategory)
+        return lists.first { $0.id.uuidString == playlistID } ?? lists.first
+    }
+
+    private func empty(_ title: String, _ text: String, button: Bool) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: button ? "folder" : "exclamationmark.triangle").font(.system(size: 40)).foregroundStyle(Theme.accent)
+            Text(title).font(.title3.weight(.semibold))
+            Text(text).font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+            if button {
+                Button(tr("폴더 고르기", "Choose Folder")) { picking = true }
+                    .font(.headline).foregroundStyle(Theme.onAccent)
+                    .padding(.horizontal, 22).frame(height: 44)
+                    .background(Capsule().fill(Theme.accent))
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// `-openEntry <playlist>,<item>` (launch argument, for the simulator): opens that item in the player.
+    private func openForTest() {
+        // Screen test: -testAddLink <link> adds it to the first playlist as a paste would (writes playlists.json).
+        if let link = UserDefaults.standard.string(forKey: "testAddLink"), let list = store.library?.playlists.first {
+            UserDefaults.standard.removeObject(forKey: "testAddLink")
+            Task { print("added", await store.addLinks([link], to: list.id)) }
+        }
+        // -testListEdits YES makes, renames and deletes a category and playlists (writes playlists.json).
+        if UserDefaults.standard.bool(forKey: "testListEdits"), store.library != nil {
+            UserDefaults.standard.removeObject(forKey: "testListEdits")
+            store.newCategory("Temp")
+            if let a = store.newPlaylist("A", in: "Temp"), let b = store.newPlaylist("B", in: "Temp") {
+                store.renamePlaylist(a, to: "A2")
+                store.deletePlaylist(b)
+            }
+            store.renameCategory("Temp", to: "Temp2")
+            store.newCategory("Gone")
+            store.deleteCategory("Gone")
+            print("categories", store.categories, "Temp2 lists", store.playlists(in: "Temp2").map(\.name),
+                  "edits", store.library?.edits?.map(\.kind.rawValue) ?? [])
+        }
+        // -testPrepare YES prepares every item of the first playlist not sent yet (writes the item folders).
+        if UserDefaults.standard.bool(forKey: "testPrepare"), let list = store.library?.playlists.first {
+            UserDefaults.standard.removeObject(forKey: "testPrepare")
+            for entry in list.items where store.itemDir(entry) == nil {
+                let start = Date()
+                PhonePreparer.shared.prepare(entry) {
+                    print("prepared", entry.source, String(format: "%.1fs", Date().timeIntervalSince(start)))
+                }
+            }
+        }
+        guard let arg = UserDefaults.standard.string(forKey: "openEntry"), let library = store.library else { return }
+        let n = arg.split(separator: ",").compactMap { Int($0) }
+        guard n.count == 2, library.playlists.indices.contains(n[0]),
+              library.playlists[n[0]].items.indices.contains(n[1]) else { return }
+        let list = library.playlists[n[0]]
+        let player = PhonePlayer.shared
+        player.open(list.items[n[1]], in: list.id, play: UserDefaults.standard.bool(forKey: "autoplay"))
+        playing = true
+        // Screen tests: -selectCut <n> selects a boundary once loaded; -testCutEdit YES adds one 1 s after the
+        // playhead, nudges it and deletes the next one (a test folder only: it writes the sidecar).
+        let select = UserDefaults.standard.object(forKey: "selectCut") != nil ? UserDefaults.standard.integer(forKey: "selectCut") : nil
+        let edit = UserDefaults.standard.bool(forKey: "testCutEdit")
+        guard select != nil || edit else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            while player.loading != nil { try? await Task.sleep(for: .milliseconds(100)) }
+            if edit {
+                let before = player.cuts.count
+                player.addCut(at: player.playback.currentTime + 1)
+                player.nudgeCut(steps: 5)
+                if let i = player.selectedCut, i + 1 < player.cuts.count { player.removeCut(i + 1) }
+                print("cut edit: \(before) → \(player.cuts.count) cuts")
+            }
+            if let select, player.cuts.indices.contains(select) {
+                player.playback.pause()
+                player.selectedCut = select
+                player.playback.seek(to: player.cuts[select])
+            }
+        }
+    }
+}
+
+struct EntryRow: View {
+    let entry: PlaylistStore.Entry
+    let sent: Bool
+    let progress: Double?
+    var preparing: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Thumbnail(entry: entry).frame(width: 88, height: 50).clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.title).font(.system(size: 15, weight: .medium)).lineLimit(2).multilineTextAlignment(.leading)
+                Text(meta).font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.12))
+                        Capsule().fill(Theme.accent).frame(width: geo.size.width * (progress ?? 0))
+                    }
+                }
+                .frame(height: 3)
+            }
+            Circle().fill(statusColor).frame(width: 10, height: 10)
+                .accessibilityLabel(entry.studyStatus.title)
+        }
+        .padding(12)
+        .contentShape(Rectangle())
+        .opacity(sent || preparing != nil ? 1 : 0.5)
+    }
+
+    private var meta: String {
+        var parts = [kind]
+        if let preparing { parts.append(preparing + "…") }
+        else if !sent { parts.append(entry.mediaSource?.isOnline == true ? tr("탭하여 준비", "Tap to prepare") : tr("맥에서 보내야 함", "Send from the Mac")) }
+        else if let d = entry.duration { parts.append(Self.time(d)) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var statusColor: Color {
+        switch entry.studyStatus {
+        case .notStarted: .white.opacity(0.35)
+        case .studying: Theme.warn
+        case .done: Theme.bookmark
+        }
+    }
+
+    private var kind: String {
+        switch entry.mediaSource {
+        case .youtube: "YouTube"
+        case .podcast: tr("팟캐스트", "Podcast")
+        case .file(let url): url.pathExtension.uppercased()
+        case nil: ""
+        }
+    }
+
+    static func time(_ s: Double) -> String {
+        let t = Int(s.rounded())
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+    }
+}
+
+/// YouTube's own thumbnail; for other items a tinted tile with a few waveform bars.
+struct Thumbnail: View {
+    let entry: PlaylistStore.Entry
+
+    var body: some View {
+        if let id = entry.mediaSource?.youtubeID, let url = URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg") {
+            AsyncImage(url: url) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                tile(Color(red: 0.23, green: 0.18, blue: 0.36))
+            }
+        } else {
+            tile(entry.mediaSource?.isPodcast == true ? Color(red: 0.13, green: 0.27, blue: 0.36) : Color(red: 0.18, green: 0.29, blue: 0.23))
+        }
+    }
+
+    private func tile(_ color: Color) -> some View {
+        ZStack {
+            color
+            HStack(spacing: 3) {
+                ForEach([12.0, 24, 16, 28, 10], id: \.self) { h in
+                    Capsule().fill(.white.opacity(0.75)).frame(width: 3, height: h)
+                }
+            }
+        }
+    }
+}
+
+/// The playing item above the library, as a glass pill; tap it to show the player.
+struct MiniPlayer: View {
+    private var player: PhonePlayer { .shared }
+    let show: () -> Void
+
+    var body: some View {
+        if let item = player.item {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text(tr("문장 \(player.currentSegment + 1) / \(player.cuts.count + 1) · ", "Sentence \(player.currentSegment + 1) of \(player.cuts.count + 1) · ")
+                         + (player.repeatMode ? tr("반복", "Repeat") : tr("연속", "Continuous")))
+                        .font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
+                }
+                Spacer(minLength: 0)
+                PlayButton(playing: player.playback.isPlaying, size: 48) { player.togglePlay() }
+            }
+            .padding(.leading, 20).padding(.trailing, 8)
+            .frame(height: 64)
+            .liquidGlass(cornerRadius: 32)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: show)
+        }
+    }
+}

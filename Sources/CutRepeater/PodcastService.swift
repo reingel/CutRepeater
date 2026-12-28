@@ -51,6 +51,10 @@ enum PodcastService {
     static func prepare(showID: String, episodeID: String,
                         onProgress: @escaping @Sendable (String, Double?) -> Void) async throws -> PodcastEpisode {
         if let episode = local(episodeID: episodeID) { return episode }
+        // Prepared on the iPhone: the same audio its boundaries were made from.
+        if PhoneSync.adoptPhoneMedia(.podcast(showID: showID, episodeID: episodeID)), let episode = local(episodeID: episodeID) {
+            return episode
+        }
         onProgress(tr("팟캐스트 에피소드 정보 가져오는 중", "Getting the podcast episode"), nil)
         var episode = try await resolve(showID: showID, episodeID: episodeID)
         let dir = MediaSource.podcastDir(episodeID)
