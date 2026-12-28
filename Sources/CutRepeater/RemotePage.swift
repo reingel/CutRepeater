@@ -1,6 +1,6 @@
 /// The iPhone remote page served by `RemoteServer`. The top third holds two toggles — continuous /
 /// repeat mode (M) and the current sentence's bookmark (B); the bottom two thirds take gestures — tap = Space
-/// (play / pause), double tap = V (subtitles), swipe left = A (previous), swipe right = D (next),
+/// (play / pause), double tap = V (subtitles), swipe left = D (next), swipe right = A (previous) (like turning a page),
 /// swipe up = S (replay the sentence).
 /// Text follows the phone's language (Korean or English).
 enum RemotePage {
@@ -58,12 +58,12 @@ enum RemotePage {
 <script>
 const ko = (navigator.language || '').toLowerCase().startsWith('ko');
 const L = ko ? {
-  hint: '탭 재생/정지 · 두 번 탭 자막 · ← 이전 · 다음 → · ↑ 다시', cont: '연속 재생', rep: '반복 재생', modeKey: 'M',
+  hint: '탭 재생/정지 · 두 번 탭 자막 · ← 다음 · 이전 → · ↑ 다시', cont: '연속 재생', rep: '반복 재생', modeKey: 'M',
   subsOn: '자막 켬', subsOff: '자막 끔', subsNone: '자막 없음',
   bmOn: '북마크됨', bmOff: '북마크', bmKey: 'B',
   token: '주소를 다시 여세요', nomedia: '미디어 없음', offline: '연결 안 됨'
 } : {
-  hint: 'Tap play/pause · double tap subtitles · ← previous · next → · ↑ replay', cont: 'Continuous', rep: 'Repeat', modeKey: 'M',
+  hint: 'Tap play/pause · double tap subtitles · ← next · previous → · ↑ replay', cont: 'Continuous', rep: 'Repeat', modeKey: 'M',
   subsOn: 'Subtitles on', subsOff: 'Subtitles off', subsNone: 'No subtitles',
   bmOn: 'Bookmarked', bmOff: 'Bookmark', bmKey: 'B',
   token: 'Open the address again', nomedia: 'No media', offline: 'Not connected'
@@ -160,7 +160,7 @@ function end(x, y) {
   const dx = x - start.x, dy = y - start.y, dt = Date.now() - start.t;
   start = null;
   if (Math.abs(dx) < 15 && Math.abs(dy) < 15 && dt < 500) tap(x, y);
-  else if (Math.abs(dx) >= 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) send(dx < 0 ? 'prev' : 'next');
+  else if (Math.abs(dx) >= 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) send(dx < 0 ? 'next' : 'prev');
   else if (dy <= -50 && -dy > 1.5 * Math.abs(dx)) send('replay');
 }
 
