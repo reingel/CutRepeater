@@ -1,0 +1,46 @@
+name: CutRepeaterPhone
+options:
+  bundleIdPrefix: local.cutrepeater
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  YouTubeKit:
+    url: https://github.com/alexeichhorn/YouTubeKit
+    from: "0.2.0"
+targets:
+  CutRepeaterPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: CutRepeaterPhone
+      - path: ../Sources/CutRepeater
+        includes:
+          - Localization.swift
+          - MediaSource.swift
+          - SidecarStore.swift
+          - SentenceSplitter.swift
+          - SentenceSegmenter.swift
+          - Subtitles.swift
+          - Envelope.swift
+          - EnvelopeCache.swift
+          - PlaybackController.swift
+          - AudioOutput.swift
+          - PhoneFormat.swift
+          - PlaylistStore.swift
+    dependencies:
+      - package: YouTubeKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.cutrepeater.phone
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: CutRepeater
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIBackgroundModes: audio
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: 39P4LSK223
