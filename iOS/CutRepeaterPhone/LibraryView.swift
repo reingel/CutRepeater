@@ -15,6 +15,11 @@ struct LibraryView: View {
     @State private var deleting: Deleting?
     @State private var emptyMenu = false
     @State private var deletingItem: (entry: PlaylistStore.Entry, playlist: UUID)?
+    /// A chip, card or row being dragged to a new place: shown there while it is dragged (the others make room).
+    @MainActor private static var reorderTested = false
+    @State private var reorder: Reorder?
+    /// Where the chips, cards and rows are, each in its row or list (for the place under the finger).
+    @State private var frames: [String: CGRect] = [:]
 
     enum Naming {
         case newCategory, renameCategory(String), newPlaylist(category: String), renamePlaylist(UUID)
@@ -131,10 +136,14 @@ struct LibraryView: View {
                         Text(list.name).font(.system(size: 20, weight: .bold))
                         Spacer()
                         Text(tr("길게 눌러 메뉴", "Long press: menu")).font(.footnote).foregroundStyle(Theme.muted)
-                        // A copied YouTube or Apple Podcasts link (PasteButton: no paste permission prompt).
-                        PasteButton(payloadType: String.self) { strings in
-                            let links = strings.flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
-                            Task { @MainActor in await store.addLinks(links, to: list.id) }
+                        // A copied YouTube or Apple Podcasts link (PasteButton: no paste permission prompt). As text
+                        // or as a URL: the Podcasts app's Copy Link puts only a URL on the pasteboard.
+                        PasteButton(supportedContentTypes: [.url, .plainText, .text]) { providers in
+                            Task { @MainActor in
+                                var links: [String] = []
+                                for provider in providers { links += await Self.links(in: provider) }
+                                await store.addLinks(links, to: list.id)
+                            }
                         }
                         .labelStyle(.titleAndIcon)
                         .buttonBorderShape(.capsule)
@@ -173,11 +182,12 @@ struct LibraryView: View {
     private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(store.categories, id: \.self) { name in
+                ForEach(placed(store.categories, kind: "cat", id: { $0 }), id: \.self) { name in
                     Chip(title: name, selected: name == currentCategory) {
                         category = name
                         playlistID = store.playlists(in: name).first?.id.uuidString ?? ""
                     }
+                    .reorderItem(kind: "cat", id: name, dragging: reorder, frames: $frames)
                     .contextMenu {
                         Button { ask(.newPlaylist(category: name)) } label: {
                             Label(tr("새 재생 목록", "New Playlist"), systemImage: "plus")
@@ -191,13 +201,16 @@ struct LibraryView: View {
                     }
                 }
             }
+            .reorderDrop(kind: "cat", axis: .horizontal, order: store.categories, frames: frames, reorder: $reorder) {
+                store.moveCategory($0, to: $1)
+            }
         }
     }
 
     private var playlistCards: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                ForEach(store.playlists(in: currentCategory)) { list in
+                ForEach(placed(store.playlists(in: currentCategory), kind: "pl", id: { $0.id.uuidString })) { list in
                     let selected = list.id == currentPlaylist?.id
                     Button { playlistID = list.id.uuidString } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -215,6 +228,7 @@ struct LibraryView: View {
                         .glassPanel(cornerRadius: 12)
                     }
                     .buttonStyle(.plain)
+                    .reorderItem(kind: "pl", id: list.id.uuidString, dragging: reorder, frames: $frames)
                     .contextMenu {
                         Button { ask(.renamePlaylist(list.id), text: list.name) } label: {
                             Label(tr("이름 바꾸기", "Rename"), systemImage: "pencil")
@@ -225,12 +239,17 @@ struct LibraryView: View {
                     }
                 }
             }
+            .reorderDrop(kind: "pl", axis: .horizontal, order: store.playlists(in: currentCategory).map(\.id.uuidString),
+                         frames: frames, reorder: $reorder) { id, index in
+                if let id = UUID(uuidString: id) { store.movePlaylist(id, to: index) }
+            }
         }
     }
 
     private func items(_ list: PlaylistStore.Playlist) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(list.items.enumerated()), id: \.element.id) { i, entry in
+        let shown = placed(list.items, kind: "item", id: { $0.id.uuidString })
+        return VStack(spacing: 0) {
+            ForEach(Array(shown.enumerated()), id: \.element.id) { i, entry in
                 let sent = store.itemDir(entry) != nil
                 Button {
                     // A tap plays at once; an item not prepared yet is prepared meanwhile (`PhonePlayer.openDraft`).
@@ -246,6 +265,7 @@ struct LibraryView: View {
                              preparing: PhonePreparer.shared.stage[entry.source])
                 }
                 .buttonStyle(.plain)
+                .reorderItem(kind: "item", id: entry.id.uuidString, dragging: reorder, frames: $frames)
                 .contextMenu {
                     ForEach(PlaylistStore.StudyStatus.allCases) { status in
                         Button { store.setStatus(entry.id, to: status) } label: {
@@ -260,10 +280,35 @@ struct LibraryView: View {
                         Label(tr("삭제", "Delete"), systemImage: "trash")
                     }
                 }
-                if i < list.items.count - 1 { Divider().overlay(Color.white.opacity(0.08)) }
+                if i < shown.count - 1 { Divider().overlay(Color.white.opacity(0.08)) }
             }
         }
+        .reorderDrop(kind: "item", axis: .vertical, order: list.items.map(\.id.uuidString), frames: frames, reorder: $reorder) { id, index in
+            if let id = UUID(uuidString: id) { store.moveItem(id, to: index, in: list.id) }
+        }
         .glassPanel()
+    }
+
+    /// `items` as shown: the one being dragged already in the place it would go.
+    private func placed<T>(_ items: [T], kind: String, id: (T) -> String) -> [T] {
+        guard let reorder, reorder.kind == kind, let from = items.firstIndex(where: { id($0) == reorder.id }) else { return items }
+        var items = items
+        let item = items.remove(at: from)
+        items.insert(item, at: min(reorder.index, items.count))
+        return items
+    }
+
+    /// The links a pasted item holds: a URL, or the words of a text.
+    private static func links(in provider: NSItemProvider) async -> [String] {
+        if provider.canLoadObject(ofClass: URL.self),
+           let url = await withCheckedContinuation({ c in _ = provider.loadObject(ofClass: URL.self) { url, _ in c.resume(returning: url) } }) {
+            return [url.absoluteString]
+        }
+        if provider.canLoadObject(ofClass: String.self),
+           let text = await withCheckedContinuation({ c in _ = provider.loadObject(ofClass: String.self) { text, _ in c.resume(returning: text) } }) {
+            return text.split(whereSeparator: \.isWhitespace).map(String.init)
+        }
+        return []
     }
 
     // MARK: Category and playlist edits
@@ -372,6 +417,15 @@ struct LibraryView: View {
             store.newCategory("Gone")
             store.deleteCategory("Gone")
             print("categories", store.categories, "Temp2 lists", store.playlists(in: "Temp2").map(\.name),
+                  "edits", store.library?.edits?.map(\.kind.rawValue) ?? [])
+        }
+        // -testReorder YES moves the first playlist's last item to the top and the last category first (writes playlists.json).
+        if UserDefaults.standard.bool(forKey: "testReorder"), !Self.reorderTested, let list = store.library?.playlists.first, list.items.count > 1 {
+            Self.reorderTested = true  // once: a launch argument stays in UserDefaults
+            store.moveItem(list.items.last!.id, to: 0, in: list.id)
+            let cats = store.categories
+            if cats.count > 1 { store.moveCategory(cats.last!, to: 0) }
+            print("reordered items", store.playlist(list.id)?.items.map { $0.title.prefix(20) } ?? [], "categories", store.categories,
                   "edits", store.library?.edits?.map(\.kind.rawValue) ?? [])
         }
         // -testPrepare YES prepares every item of the first playlist not sent yet (writes the item folders).
@@ -526,5 +580,101 @@ struct MiniPlayer: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: show)
         }
+    }
+}
+
+/// A chip, card or row (`kind`: `cat`, `pl`, `item`) dragged to `index` among the others of its kind.
+struct Reorder: Equatable {
+    var kind: String
+    var id: String
+    var index: Int
+}
+
+/// What is being dragged now, as `kind:id` (set when a drag begins: the drop target must know it while hovering).
+@MainActor private var reorderDragging: String?
+/// When the drop target last heard of the drag: a moment's exit (as the layout changes) does not undo the place.
+@MainActor private var reorderHeard = Date.distantPast
+
+extension View {
+    /// Pressed and dragged (a press without moving still opens the menu). Reports where it is in its row or list,
+    /// and is dimmed while it stands in the place it is being dragged to.
+    func reorderItem(kind: String, id: String, dragging: Reorder?, frames: Binding<[String: CGRect]>) -> some View {
+        self
+            // Not while one of its kind is dragged: the place is worked out from where they stood when the drag
+            // began (the others moving aside would move the place again, back and forth).
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(kind)) } action: { frame in
+                if dragging?.kind != kind { frames.wrappedValue[kind + ":" + id] = frame }
+            }
+            .opacity(dragging?.kind == kind && dragging?.id == id ? 0.35 : 1)
+            .onDrag {
+                reorderDragging = kind + ":" + id
+                return NSItemProvider(object: (kind + ":" + id) as NSString)
+            }
+    }
+
+    /// The whole row or list takes the drop (gaps and ends too): the others move aside as the finger goes, so the place
+    /// is seen beside the finger, not under it. `move` gets the dragged one's ID and its new index.
+    func reorderDrop(kind: String, axis: Axis, order: [String], frames: [String: CGRect], reorder: Binding<Reorder?>,
+                     move: @escaping (String, Int) -> Void) -> some View {
+        self
+            .coordinateSpace(.named(kind))
+            .onDrop(of: [.plainText, .utf8PlainText, .text],
+                    delegate: ReorderDrop(kind: kind, axis: axis, order: order, frames: frames, reorder: reorder, move: move))
+    }
+}
+
+private struct ReorderDrop: DropDelegate {
+    let kind: String
+    let axis: Axis
+    let order: [String]
+    let frames: [String: CGRect]
+    @Binding var reorder: Reorder?
+    let move: (String, Int) -> Void
+
+    @MainActor private var dragged: String? {
+        guard let d = reorderDragging, d.hasPrefix(kind + ":") else { return nil }
+        let id = String(d.dropFirst(kind.count + 1))
+        return order.contains(id) ? id : nil
+    }
+
+    /// How many of the others lie before the finger (their middles, as they stand now).
+    @MainActor private func index(_ info: DropInfo, _ dragged: String) -> Int {
+        let at = axis == .horizontal ? info.location.x : info.location.y
+        return order.filter { $0 != dragged }.filter { id in
+            guard let f = frames[kind + ":" + id] else { return false }
+            return (axis == .horizontal ? f.midX : f.midY) < at
+        }.count
+    }
+
+    @MainActor func validateDrop(info: DropInfo) -> Bool { dragged != nil }
+
+    @MainActor func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard let dragged else { return DropProposal(operation: .forbidden) }
+        reorderHeard = Date()
+        let new = Reorder(kind: kind, id: dragged, index: index(info, dragged))
+        if reorder != new { withAnimation(.snappy(duration: 0.22)) { reorder = new } }
+        return DropProposal(operation: .move)  // a move: no green + on the dragged picture
+    }
+
+    @MainActor func dropExited(info: DropInfo) {
+        let reorder = $reorder, kind = kind
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard Date().timeIntervalSince(reorderHeard) > 0.19, reorder.wrappedValue?.kind == kind else { return }
+            withAnimation(.snappy(duration: 0.22)) { reorder.wrappedValue = nil }
+        }
+    }
+
+    @MainActor func performDrop(info: DropInfo) -> Bool {
+        guard let dragged else { return false }
+        let index = reorder?.index ?? self.index(info, dragged)
+        reorderDragging = nil
+        var transaction = Transaction()
+        transaction.disablesAnimations = true  // already shown in its place
+        withTransaction(transaction) {
+            move(dragged, index)
+            reorder = nil
+        }
+        return true
     }
 }

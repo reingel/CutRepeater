@@ -209,9 +209,39 @@ final class PlaylistStore {
                 guard let id = edit.playlist, playlists.contains(where: { $0.id == id }) else { continue }
                 delete(id)
                 changed += 1
+            case .orderCategories:
+                let new = Self.ordered(languages, by: edit.order ?? []) { $0 }
+                guard new != languages else { continue }
+                languages = new
+                changed += 1
+            case .orderPlaylists:
+                // The category's playlists take the new order in the places they hold among all the playlists.
+                guard let category = edit.category else { continue }
+                let slots = playlists.indices.filter { playlists[$0].language == category }
+                let new = Self.ordered(slots.map { playlists[$0] }, by: edit.order ?? []) { $0.id.uuidString }
+                guard new.map(\.id) != slots.map({ playlists[$0].id }) else { continue }
+                for (slot, list) in zip(slots, new) { playlists[slot] = list }
+                save()
+                changed += 1
+            case .orderItems:
+                guard let id = edit.playlist, let l = playlists.firstIndex(where: { $0.id == id }) else { continue }
+                let new = Self.ordered(playlists[l].items, by: edit.order ?? []) { $0.source }
+                guard new.map(\.source) != playlists[l].items.map(\.source) else { continue }
+                playlists[l].items = new
+                save()
+                changed += 1
             }
         }
         return changed
+    }
+
+    /// `items` in the order of their keys in `order`; those not in it keep their order after them.
+    static func ordered<T>(_ items: [T], by order: [String], key: (T) -> String) -> [T] {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return items.enumerated().sorted { a, b in
+            let ra = rank[key(a.element)] ?? Int.max, rb = rank[key(b.element)] ?? Int.max
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map(\.element)
     }
 
     // MARK: Lists
@@ -238,8 +268,14 @@ final class PlaylistStore {
         if playlists.count == 1 {
             playlists[0].items = []
         } else {
+            let category = playlists[i].language
             playlists.remove(at: i)
-            if activeID == id { activeID = playlists[min(i, playlists.count - 1)].id }
+            if activeID == id {
+                // The next list of the same category (or the one before), so the window stays on it.
+                let same = playlists.indices.filter { playlists[$0].language == category }
+                let next = same.first { $0 >= i } ?? same.last ?? min(i, playlists.count - 1)
+                activeID = playlists[next].id
+            }
         }
         save()
     }
@@ -297,6 +333,24 @@ final class PlaylistStore {
 
     func moveLanguages(from offsets: IndexSet, to destination: Int) {
         languages.move(fromOffsets: offsets, toOffset: destination)
+        save()  // written for the phone
+    }
+
+    /// The categories in this order (those not in it keep their order after them).
+    func setLanguageOrder(_ names: [String]) {
+        let new = Self.ordered(languages, by: names) { $0 }
+        guard new != languages else { return }
+        languages = new
+        save()  // written for the phone
+    }
+
+    /// A category's playlists in this order of IDs, in the places they hold among all the playlists.
+    func setPlaylistOrder(in category: String, _ ids: [UUID]) {
+        let slots = playlists.indices.filter { playlists[$0].language == category }
+        let new = Self.ordered(slots.map { playlists[$0] }, by: ids.map(\.uuidString)) { $0.id.uuidString }
+        guard new.map(\.id) != slots.map({ playlists[$0].id }) else { return }
+        for (slot, list) in zip(slots, new) { playlists[slot] = list }
+        save()
     }
 
     // MARK: Items (of the active list)
@@ -364,6 +418,14 @@ final class PlaylistStore {
             }
         }
         if changed { save() }
+    }
+
+    /// The active list's items in this order of IDs (those not in it keep their order after them).
+    func setActiveOrder(_ ids: [UUID]) {
+        let new = Self.ordered(playlists[activeIndex].items, by: ids.map(\.uuidString)) { $0.id.uuidString }
+        guard new.map(\.id) != playlists[activeIndex].items.map(\.id) else { return }
+        playlists[activeIndex].items = new
+        save()
     }
 
     func move(from offsets: IndexSet, to destination: Int) {

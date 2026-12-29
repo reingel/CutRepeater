@@ -66,12 +66,21 @@ enum PhoneFormat {
         /// Categories and playlists made, renamed or deleted on the phone, in order; applied before `changes`
         /// (`PlaylistStore.applyPhoneEdits`).
         var edits: [ListEdit]?
+        /// Written by the Mac: the IDs of the phone's edits and changes it has applied (recent ones). Until its edit
+        /// is here, the phone keeps it and writes it in again if the Mac wrote the file without it (the Mac read an
+        /// older copy before iCloud brought the phone's).
+        var applied: [String]?
     }
 
     /// A category (level 1) or playlist (level 2) edit made on the phone. A new playlist carries the ID the phone
     /// gave it, so items added to it (`changes`) find it on the Mac.
     struct ListEdit: Codable, Equatable {
-        enum Kind: String, Codable { case newCategory, renameCategory, deleteCategory, newPlaylist, renamePlaylist, deletePlaylist }
+        enum Kind: String, Codable {
+            case newCategory, renameCategory, deleteCategory, newPlaylist, renamePlaylist, deletePlaylist
+            /// New order (`order`): of the categories; of a category's playlists (`category`, playlist IDs); of a
+            /// playlist's items (`playlist`, the items' sources).
+            case orderCategories, orderPlaylists, orderItems
+        }
         /// Applied once: a sequence replayed (an older copy of the file written again) would undo later edits.
         var id = UUID()
         var kind: Kind
@@ -81,6 +90,8 @@ enum PhoneFormat {
         var playlist: UUID?
         /// The new name: of the category (rename) or the playlist (new, rename).
         var name: String?
+        /// The new order (`orderCategories`, `orderPlaylists`, `orderItems`).
+        var order: [String]?
     }
 
     struct PlaylistRequest: Codable, Equatable {

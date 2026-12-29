@@ -365,11 +365,20 @@ enum PhoneSync {
         }
         var library = PhoneLibrary(exported: Date(), languages: store.languages, playlists: store.playlists, items: items)
         if !PlaylistImport.pending.isEmpty { library.requests = PlaylistImport.pending }  // until they are done
+        library.applied = UserDefaults.standard.stringArray(forKey: PlaylistStore.appliedEditsKey)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try encoder.encode(library).write(to: libraryURL, options: .atomic)
+        let data = try encoder.encode(library)
+        // Through file coordination, so iCloud Drive uploads it at once.
+        var coordinationError: NSError?
+        var writeError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: libraryURL, options: .forReplacing, error: &coordinationError) { url in
+            do { try data.write(to: url, options: .atomic) } catch { writeError = error }
+        }
+        if let error = coordinationError ?? writeError { throw error }
+        resolveConflicts()
     }
 
     static func isExported(_ source: MediaSource) -> Bool {
@@ -410,7 +419,22 @@ enum PhoneSync {
     @MainActor
     @discardableResult
     static func importLibrary() -> Int {
-        guard let library = readLibrary(), let modified = library.modified, modified > library.exported else { return 0 }
+        // iCloud keeps a version both sides wrote at about the same time as a conflict, out of sight of the file:
+        // the edits and list changes the phone made in it are taken too (each once, by ID), its statuses are not
+        // (older than the file's). The conflicts are marked resolved when the file is written (`exportLibrary`).
+        var count = 0
+        let applied = Set(UserDefaults.standard.stringArray(forKey: PlaylistStore.appliedEditsKey) ?? [])
+        for var library in conflictLibraries() where (library.modified ?? .distantPast) > library.exported {
+            library.edits = library.edits?.filter { !applied.contains($0.id.uuidString) }
+            library.changes = library.changes?.filter { $0.id.map { !applied.contains($0.uuidString) } ?? false }
+            count += take(library, statuses: false)
+        }
+        guard let library = readLibrary(), let modified = library.modified, modified > library.exported else { return count }
+        return count + take(library, statuses: true)
+    }
+
+    @MainActor
+    private static func take(_ library: PhoneLibrary, statuses takesStatuses: Bool) -> Int {
         // List changes first: a status set on an item the phone just added then lands on it.
         // Categories and playlists first: items the phone added may go into a playlist it made.
         let edited = PlaylistStore.shared.applyPhoneEdits(library.edits ?? [])
@@ -423,14 +447,43 @@ enum PhoneSync {
             MediaIndex.shared.delete(deletes.compactMap { $0.entry.mediaSource }, exportToPhone: false)  // written by the caller
         }
         let listed = edited + PlaylistStore.shared.applyPhoneChanges(library.changes ?? [])
+        // Every change taken (adds and removes too), so the phone stops sending it again.
+        var taken = UserDefaults.standard.stringArray(forKey: PlaylistStore.appliedEditsKey) ?? []
+        let ids = (library.changes ?? []).compactMap { $0.id?.uuidString }.filter { !taken.contains($0) }
+        if !ids.isEmpty {
+            taken += ids
+            UserDefaults.standard.set(Array(taken.suffix(500)), forKey: PlaylistStore.appliedEditsKey)
+        }
         PlaylistImport.take(library.requests ?? [])
+        guard takesStatuses else { return listed }
         var statuses: [UUID: PlaylistStore.StudyStatus?] = [:]
         for list in library.playlists { for entry in list.items { statuses[entry.id] = entry.status } }
         return listed + PlaylistStore.shared.mergeStatuses(statuses)
     }
 
+    /// Versions of `playlists.json` iCloud kept as conflicts, oldest first.
+    static func conflictLibraries() -> [PhoneLibrary] {
+        (NSFileVersion.unresolvedConflictVersionsOfItem(at: libraryURL) ?? [])
+            .sorted { ($0.modificationDate ?? .distantPast) < ($1.modificationDate ?? .distantPast) }
+            .compactMap { version in (try? Data(contentsOf: version.url)).flatMap { try? decoder.decode(PhoneLibrary.self, from: $0) } }
+    }
+
+    /// After the file was written with what the conflicts held: they are done.
+    static func resolveConflicts() {
+        for version in NSFileVersion.unresolvedConflictVersionsOfItem(at: libraryURL) ?? [] { version.isResolved = true }
+    }
+
+    /// A conflict does not change the file's time, so the watch looks for one too.
+    static var hasConflicts: Bool {
+        !(NSFileVersion.unresolvedConflictVersionsOfItem(at: libraryURL) ?? []).isEmpty
+    }
+
     static func readLibrary() -> PhoneLibrary? {
-        guard let data = try? Data(contentsOf: libraryURL) else { return nil }
+        var data: Data?
+        NSFileCoordinator().coordinate(readingItemAt: libraryURL, options: [], error: nil) { url in
+            data = try? Data(contentsOf: url)
+        }
+        guard let data else { return nil }
         return try? decoder.decode(PhoneLibrary.self, from: data)
     }
 
@@ -616,10 +669,13 @@ extension ProjectModel {
         guard !phoneSyncing, PhoneSync.isSetUp else { return }
         // Statuses and list changes made on the phone (`playlists.json` rewritten there).
         let libraryDate = PhoneSync.modificationDate(PhoneSync.libraryURL)
-        if libraryDate != phoneLibrarySeen {
+        let conflicts = PhoneSync.hasConflicts
+        if libraryDate != phoneLibrarySeen || conflicts {
             if phoneLibrarySeen != nil, PhoneSync.importLibrary() > 0 {
                 try? PhoneSync.exportLibrary()
                 infoMessage = tr("아이폰과 동기화 완료", "Synced with iPhone")
+            } else if conflicts {
+                PhoneSync.resolveConflicts()  // nothing new in them
             }
             phoneLibrarySeen = PhoneSync.modificationDate(PhoneSync.libraryURL)
         }

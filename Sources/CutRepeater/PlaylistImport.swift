@@ -131,7 +131,7 @@ enum PlaylistImport {
             print("edits changed", store.applyPhoneEdits(library.edits ?? []), "items changed", store.applyPhoneChanges(library.changes ?? []))
         }
         for category in store.languages {
-            print(category, store.playlists(in: category).map { "\($0.name)(\($0.items.count))" })
+            print(category, store.playlists(in: category).map { "\($0.name)(\($0.items.count)): " + $0.items.map { String($0.title.prefix(16)) }.joined(separator: " | ") })
         }
         fflush(stdout)
         exit(0)

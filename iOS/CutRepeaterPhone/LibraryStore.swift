@@ -19,6 +19,26 @@ final class LibraryStore {
     @ObservationIgnored private var fileDate: Date?
     @ObservationIgnored private var watch: Task<Void, Never>?
 
+    /// Edits and changes made here that the Mac has not confirmed yet (`Library.applied`), kept across launches:
+    /// when the Mac writes the file without them (it read an older copy before iCloud brought this one's), they are
+    /// applied here again and written back in for the Mac.
+    private struct Pending: Codable {
+        var edits: [PhoneFormat.ListEdit] = []
+        var changes: [PhoneFormat.ListChange] = []
+    }
+    private static let pendingKey = "pendingForMac"
+    @ObservationIgnored private var pending: Pending = {
+        guard let data = UserDefaults.standard.data(forKey: LibraryStore.pendingKey),
+              let pending = try? JSONDecoder().decode(Pending.self, from: data) else { return Pending() }
+        return pending
+    }() {
+        didSet {
+            pending.edits = Array(pending.edits.suffix(200))
+            pending.changes = Array(pending.changes.suffix(200))
+            UserDefaults.standard.set(try? JSONEncoder().encode(pending), forKey: Self.pendingKey)
+        }
+    }
+
     private init() {
         if let path = UserDefaults.standard.string(forKey: "phoneFolder"), !path.isEmpty {
             folder = URL(fileURLWithPath: path, isDirectory: true)
@@ -63,12 +83,23 @@ final class LibraryStore {
         guard let folder else { library = nil; return }
         let url = folder.appendingPathComponent(PhoneFormat.libraryFile)
         Task {
-            await ICloud.download(url)
+            // The copy on the device is shown at once; a newer one iCloud is still fetching is read when it lands
+            // (`startWatch` sees its time change). Only a file never downloaded is waited for.
+            if ICloud.status(url) == .notDownloaded {
+                await ICloud.download(url)
+            } else {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            }
             do {
                 fileDate = PhoneFormat.modificationDate(url)
-                library = try Self.decoder.decode(PhoneFormat.Library.self, from: Data(contentsOf: url))
+                let read = try Self.decoder.decode(PhoneFormat.Library.self, from: Data(contentsOf: url))
+                #if DEBUG
+                print("library: read \(read.languages), applied \(read.applied?.count ?? 0), edits \(read.edits?.count ?? 0), pending \(pending.edits.count)/\(pending.changes.count)")
+                #endif
+                library = reconcile(read)
                 errorMessage = nil
             } catch {
+                if library != nil { return }  // keep what is shown; the next version is read when it arrives
                 library = nil
                 errorMessage = tr("이 폴더에서 \(PhoneFormat.libraryFile)을 읽지 못했습니다. 맥의 파일 메뉴 → 아이폰 앱과 동기화를 먼저 하세요.",
                                   "Couldn't read \(PhoneFormat.libraryFile) in this folder. Use File ▸ Sync with iPhone App on the Mac first.")
@@ -127,6 +158,7 @@ final class LibraryStore {
     private func edit(_ edit: PhoneFormat.ListEdit, _ apply: (inout PhoneFormat.Library) -> Bool) {
         guard var library, apply(&library) else { return }
         library.edits = (library.edits ?? []) + [edit]
+        pending.edits.append(edit)
         library.modified = Date()
         self.library = library
         write(library)
@@ -206,6 +238,128 @@ final class LibraryStore {
         }
     }
 
+    private func record(_ change: PhoneFormat.ListChange, in library: inout PhoneFormat.Library) {
+        library.changes = (library.changes ?? []) + [change]
+        pending.changes.append(change)
+    }
+
+    // MARK: Not yet confirmed by the Mac
+
+    /// The file as read, with what the Mac has not confirmed put back: confirmed ones are forgotten; ones the file
+    /// lacks (the Mac wrote it without them) are applied again and the file is written back with them.
+    private func reconcile(_ read: PhoneFormat.Library) -> PhoneFormat.Library {
+        var library = read
+        let applied = Set(library.applied ?? [])
+        var left = pending
+        left.edits.removeAll { applied.contains($0.id.uuidString) }
+        left.changes.removeAll { $0.id.map { applied.contains($0.uuidString) } ?? true }
+        let inFile = Set((library.edits ?? []).map(\.id)), changesInFile = Set((library.changes ?? []).compactMap(\.id))
+        let lostEdits = left.edits.filter { !inFile.contains($0.id) }
+        let lostChanges = left.changes.filter { $0.id.map { !changesInFile.contains($0) } ?? false }
+        if left.edits.count != pending.edits.count || left.changes.count != pending.changes.count { pending = left }
+        guard !lostEdits.isEmpty || !lostChanges.isEmpty else { return library }
+        for edit in lostEdits { Self.apply(edit, to: &library) }
+        for change in lostChanges { Self.apply(change, to: &library) }
+        library.edits = (library.edits ?? []) + lostEdits
+        library.changes = (library.changes ?? []) + lostChanges
+        library.modified = Date()
+        #if DEBUG
+        print("library: \(lostEdits.count) edits and \(lostChanges.count) changes the Mac missed, written again")
+        #endif
+        write(library)
+        return library
+    }
+
+    /// An edit made here, applied to a copy of the file the Mac wrote without it (as the Mac would).
+    private static func apply(_ edit: PhoneFormat.ListEdit, to library: inout PhoneFormat.Library) {
+        let name = clean(edit.name ?? "")
+        switch edit.kind {
+        case .newCategory:
+            if let category = edit.category, !category.isEmpty, !library.languages.contains(category) { library.languages.append(category) }
+        case .renameCategory:
+            guard let old = edit.category, !name.isEmpty, !library.languages.contains(name), let i = library.languages.firstIndex(of: old) else { return }
+            library.languages[i] = name
+            for j in library.playlists.indices where library.playlists[j].language == old { library.playlists[j].language = name }
+        case .deleteCategory:
+            guard let category = edit.category, library.languages.count > 1 else { return }
+            library.languages.removeAll { $0 == category }
+            library.playlists.removeAll { $0.language == category }
+        case .newPlaylist:
+            guard let id = edit.playlist, let category = edit.category, !library.playlists.contains(where: { $0.id == id }) else { return }
+            if !library.languages.contains(category) { library.languages.append(category) }
+            library.playlists.append(PlaylistStore.Playlist(id: id, name: name.isEmpty ? PlaylistStore.defaultName(library.playlists.count + 1) : name,
+                                                            language: category))
+        case .renamePlaylist:
+            guard let id = edit.playlist, !name.isEmpty, let i = library.playlists.firstIndex(where: { $0.id == id }) else { return }
+            library.playlists[i].name = name
+        case .deletePlaylist:
+            library.playlists.removeAll { $0.id == edit.playlist }
+        case .orderCategories:
+            library.languages = PlaylistStore.ordered(library.languages, by: edit.order ?? []) { $0 }
+        case .orderPlaylists:
+            guard let category = edit.category else { return }
+            let slots = library.playlists.indices.filter { library.playlists[$0].language == category }
+            let new = PlaylistStore.ordered(slots.map { library.playlists[$0] }, by: edit.order ?? []) { $0.id.uuidString }
+            for (slot, list) in zip(slots, new) { library.playlists[slot] = list }
+        case .orderItems:
+            guard let l = library.playlists.firstIndex(where: { $0.id == edit.playlist }) else { return }
+            library.playlists[l].items = PlaylistStore.ordered(library.playlists[l].items, by: edit.order ?? []) { $0.source }
+        }
+    }
+
+    private static func apply(_ change: PhoneFormat.ListChange, to library: inout PhoneFormat.Library) {
+        switch change.kind {
+        case .add:
+            guard let l = library.playlists.firstIndex(where: { $0.id == change.playlist }),
+                  !library.playlists[l].items.contains(where: { $0.source == change.entry.source }) else { return }
+            library.playlists[l].items.append(change.entry)
+        case .remove:
+            guard let l = library.playlists.firstIndex(where: { $0.id == change.playlist }) else { return }
+            library.playlists[l].items.removeAll { $0.source == change.entry.source }
+        case .delete:
+            for l in library.playlists.indices { library.playlists[l].items.removeAll { $0.source == change.entry.source } }
+        }
+    }
+
+    // MARK: Order (dragged here; the Mac takes the new order as an edit)
+
+    /// `items` with the one at `from` taken out and put in at `index` (among the others); nil when nothing moves.
+    private static func moved<T>(_ items: [T], _ from: Int, to index: Int) -> [T]? {
+        guard from != index else { return nil }
+        var items = items
+        let item = items.remove(at: from)
+        items.insert(item, at: min(max(index, 0), items.count))
+        return items
+    }
+
+    func moveCategory(_ name: String, to index: Int) {
+        guard let all = library?.languages, let from = all.firstIndex(of: name), let new = Self.moved(all, from, to: index) else { return }
+        edit(.init(kind: .orderCategories, order: new)) { library in
+            library.languages = new
+            return true
+        }
+    }
+
+    func movePlaylist(_ id: UUID, to index: Int) {
+        guard let library, let category = library.playlists.first(where: { $0.id == id })?.language else { return }
+        let slots = library.playlists.indices.filter { library.playlists[$0].language == category }
+        let lists = slots.map { library.playlists[$0] }
+        guard let from = lists.firstIndex(where: { $0.id == id }), let new = Self.moved(lists, from, to: index) else { return }
+        edit(.init(kind: .orderPlaylists, category: category, order: new.map(\.id.uuidString))) { library in
+            for (slot, list) in zip(slots, new) { library.playlists[slot] = list }
+            return true
+        }
+    }
+
+    func moveItem(_ entryID: UUID, to index: Int, in playlistID: UUID) {
+        guard let l = library?.playlists.firstIndex(where: { $0.id == playlistID }), let items = library?.playlists[l].items,
+              let from = items.firstIndex(where: { $0.id == entryID }), let new = Self.moved(items, from, to: index) else { return }
+        edit(.init(kind: .orderItems, playlist: playlistID, order: new.map(\.source))) { library in
+            library.playlists[l].items = new
+            return true
+        }
+    }
+
     /// Deletes an item: out of every playlist here, its item folder gone, and the Mac asked to delete it and all its
     /// files too (`changes`, kind `delete`).
     func deleteItem(_ entry: PlaylistStore.Entry, in playlistID: UUID) {
@@ -214,7 +368,7 @@ final class LibraryStore {
         if let key = library.items.removeValue(forKey: entry.source), let folder {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(PhoneFormat.itemsFolder).appendingPathComponent(key))
         }
-        library.changes = (library.changes ?? []) + [PhoneFormat.ListChange(kind: .delete, playlist: playlistID, entry: entry)]
+        record(PhoneFormat.ListChange(kind: .delete, playlist: playlistID, entry: entry), in: &library)
         library.modified = Date()
         self.library = library
         write(library)
@@ -225,7 +379,7 @@ final class LibraryStore {
         guard var library, let l = library.playlists.firstIndex(where: { $0.id == playlistID }),
               let entry = library.playlists[l].items.first(where: { $0.id == entryID }) else { return }
         library.playlists[l].items.removeAll { $0.id == entryID }
-        library.changes = (library.changes ?? []) + [PhoneFormat.ListChange(kind: .remove, playlist: playlistID, entry: entry)]
+        record(PhoneFormat.ListChange(kind: .remove, playlist: playlistID, entry: entry), in: &library)
         library.modified = Date()
         self.library = library
         write(library)
@@ -265,7 +419,7 @@ final class LibraryStore {
                   !library.playlists[l].items.contains(where: { $0.source == source.persistString }) else { continue }
             let entry = PlaylistStore.Entry(source: source.persistString, title: title)
             library.playlists[l].items.append(entry)
-            library.changes = (library.changes ?? []) + [PhoneFormat.ListChange(kind: .add, playlist: playlistID, entry: entry)]
+            record(PhoneFormat.ListChange(kind: .add, playlist: playlistID, entry: entry), in: &library)
             library.modified = Date()
             self.library = library
             write(library)
@@ -330,17 +484,29 @@ final class LibraryStore {
         if changed { self.library = library }
     }
 
+    @ObservationIgnored private var writes = 0
+
     private func write(_ library: PhoneFormat.Library) {
         guard let folder else { return }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        do {
-            let url = folder.appendingPathComponent(PhoneFormat.libraryFile)
-            try encoder.encode(library).write(to: url, options: .atomic)
-            fileDate = PhoneFormat.modificationDate(url)
-        } catch {
-            errorMessage = error.localizedDescription
+        let url = folder.appendingPathComponent(PhoneFormat.libraryFile)
+        let data: Data
+        do { data = try encoder.encode(library) } catch { errorMessage = error.localizedDescription; return }
+        // Written now, so a reload right after reads it; then touched through file coordination (off the main
+        // thread, it may wait for iCloud), so iCloud Drive sees the change and uploads it at once.
+        do { try data.write(to: url, options: .atomic) } catch { errorMessage = error.localizedDescription; return }
+        fileDate = PhoneFormat.modificationDate(url)
+        #if DEBUG
+        print("library: written \(library.languages), \(library.edits?.count ?? 0) edits, pending \(pending.edits.count)/\(pending.changes.count)")
+        #endif
+        writes += 1
+        let write = writes
+        Task.detached {
+            try? ICloud.write(data, to: url)
+            let date = PhoneFormat.modificationDate(url)
+            await MainActor.run { if self.writes == write { self.fileDate = date } }  // our own write, not news
         }
     }
 
@@ -353,6 +519,24 @@ final class LibraryStore {
 
 /// Files in iCloud Drive may be placeholders until downloaded.
 enum ICloud {
+    /// Written through file coordination, so iCloud Drive sees the change and uploads it at once.
+    static func write(_ data: Data, to url: URL) throws {
+        var coordinationError: NSError?
+        var writeError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { url in
+            do { try data.write(to: url, options: .atomic) } catch { writeError = error }
+        }
+        if let error = coordinationError ?? writeError { throw error }
+    }
+
+    static func status(_ url: URL) -> URLUbiquitousItemDownloadingStatus? {
+        var u = url
+        u.removeAllCachedResourceValues()
+        let values = try? u.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
+        guard values?.isUbiquitousItem == true else { return nil }
+        return values?.ubiquitousItemDownloadingStatus
+    }
+
     /// Asks for the file and waits (up to `timeout`) until it is on the device. Returns at once for local files.
     static func download(_ url: URL, timeout: Double = 120) async {
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
