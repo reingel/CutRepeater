@@ -24,6 +24,7 @@
 		C335A59D7E37CD7761E67CCF /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31220F1D4E2ED5AA47D89150 /* Theme.swift */; };
 		C7ED31BCC18C683249FD14CB /* LibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 650107A371849673D957F957 /* LibraryStore.swift */; };
 		D29F187A5B4BB5AAB8B936C6 /* PlaylistStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53D4C7D097DA0D0F31333C4D /* PlaylistStore.swift */; };
+		D3040562BFAA67317B6CEA1B /* ProgressiveDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DA5188B8A785EEB00D2FB9A /* ProgressiveDownload.swift */; };
 		D87222721B9385E7EC20E607 /* SentenceSplitter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7665EA608521D45E9F66BDC /* SentenceSplitter.swift */; };
 		E768372BBF30A383E52261B9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C3F0A0AFE61F51B08CE1C2C7 /* Assets.xcassets */; };
 		EC8B80F72DE7C686FFFE48CD /* PlaybackController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AEF21A6396CD275D57F1866 /* PlaybackController.swift */; };
@@ -39,6 +40,7 @@
 		31220F1D4E2ED5AA47D89150 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		411C9FCEA958012C7AA3F7CB /* PhoneFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneFormat.swift; sourceTree = "<group>"; };
 		42BC325C742002443FE07D6B /* AudioOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutput.swift; sourceTree = "<group>"; };
+		4DA5188B8A785EEB00D2FB9A /* ProgressiveDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressiveDownload.swift; sourceTree = "<group>"; };
 		53D4C7D097DA0D0F31333C4D /* PlaylistStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistStore.swift; sourceTree = "<group>"; };
 		619AE76AA2B29E90E7177DFB /* MediaSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaSource.swift; sourceTree = "<group>"; };
 		650107A371849673D957F957 /* LibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryStore.swift; sourceTree = "<group>"; };
@@ -115,6 +117,7 @@
 				6D5F68FF79A48EA4E862D21D /* PhonePlayer.swift */,
 				B721D96CA34B45E46A4C3EA7 /* PhonePreparer.swift */,
 				9A90E7217DF4D1D9C26DE8DF /* PlayerScreen.swift */,
+				4DA5188B8A785EEB00D2FB9A /* ProgressiveDownload.swift */,
 				31220F1D4E2ED5AA47D89150 /* Theme.swift */,
 				305C6D9BA6D90105C48C7651 /* YouTubeResolver.swift */,
 			);
@@ -211,6 +214,7 @@
 				EC8B80F72DE7C686FFFE48CD /* PlaybackController.swift in Sources */,
 				4FFCEE599F4E73B7C66C37ED /* PlayerScreen.swift in Sources */,
 				D29F187A5B4BB5AAB8B936C6 /* PlaylistStore.swift in Sources */,
+				D3040562BFAA67317B6CEA1B /* ProgressiveDownload.swift in Sources */,
 				FC4CC65AD9D1172A52A97467 /* SentenceSegmenter.swift in Sources */,
 				D87222721B9385E7EC20E607 /* SentenceSplitter.swift in Sources */,
 				3FDBBA828752A431F628CEF6 /* SidecarStore.swift in Sources */,

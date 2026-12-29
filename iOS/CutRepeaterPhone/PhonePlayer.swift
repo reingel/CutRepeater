@@ -1,7 +1,6 @@
 import AVFoundation
 import MediaPlayer
 import Observation
-import UIKit
 
 /// One item from the Mac, played with the Mac's playback engine (`PlaybackController`): the boundaries,
 /// subtitle words and marks from the item folder; the media from the folder (podcasts, files) or streamed
@@ -46,6 +45,14 @@ final class PhonePlayer {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var recoveries = 0
+    /// An item not prepared yet plays at once while `PhonePreparer` makes its subtitles, waveform and boundaries
+    /// (`apply`); until they are written (`dir` set) its boundaries cannot be edited.
+    var isDraft: Bool { item != nil && dir == nil }
+    /// What the preparation is doing, while it runs.
+    var preparing: String? { entry.flatMap { PhonePreparer.shared.stage[$0.source] } }
+    @ObservationIgnored private var playWhenReady = false
+    /// A podcast played while it downloads (kept alive: the asset's resource loader holds it weakly).
+    @ObservationIgnored private var stream: ProgressiveDownload?
 
     var cuts: [Double] { playback.cuts }
     var repeatMode: Bool { playback.repeatMode }
@@ -69,12 +76,14 @@ final class PhonePlayer {
 
     func open(_ entry: PlaylistStore.Entry, in playlistID: UUID, start: Start = .saved, play: Bool = false) {
         guard let dir = LibraryStore.shared.itemDir(entry) else {
-            message = tr("맥에서 아직 보내지 않은 항목입니다.", "This item hasn't been sent from the Mac yet.")
+            openDraft(entry, in: playlistID, play: play)
             return
         }
         flushSave()
         loadTask?.cancel()
         playback.unload()
+        if let old = self.entry { PhonePreparer.shared.detach(old.source) }
+        stream = nil
         self.entry = entry
         self.playlistID = playlistID
         self.dir = dir
@@ -132,8 +141,143 @@ final class PhonePlayer {
         }
     }
 
-    private func loadMedia(_ item: PhoneFormat.Item, dir: URL) async throws {
-        if let name = item.media {
+    /// An item not prepared yet: plays at once (YouTube streams; a podcast once its download starts) and takes the
+    /// subtitles, then the waveform and boundaries, as the preparation makes them.
+    private func openDraft(_ entry: PlaylistStore.Entry, in playlistID: UUID, play: Bool) {
+        guard let source = entry.mediaSource, source.isOnline else {
+            message = tr("파일은 맥에서 보내야 합니다. 맥에서 한 번 열면 다음 동기화 때 옵니다.",
+                         "Files come from the Mac: open it once there and it is sent with the next sync.")
+            return
+        }
+        flushSave()
+        loadTask?.cancel()
+        sidecarWatch?.cancel()
+        playback.unload()
+        if let old = self.entry { PhonePreparer.shared.detach(old.source) }
+        stream = nil
+        self.entry = entry
+        self.playlistID = playlistID
+        dir = nil
+        let item = PhoneFormat.Item(source: entry.source, title: entry.title, duration: entry.duration ?? 0, language: nil,
+                                    separator: " ", subtitleSource: nil, media: nil, hasVideo: source.youtubeID != nil, exported: Date())
+        self.item = item
+        envelope = nil
+        envelopeMissing = false
+        words = []
+        sentenceTexts = []
+        sidecar = Sidecar(cuts: [], params: SplitParams(), repeatMode: playback.repeatMode, edited: false, position: nil,
+                          skipped: nil, bookmarked: nil, subtitleSource: nil)
+        onDisk = nil
+        skipped = [false]
+        bookmarked = [false]
+        playback.cuts = []
+        playback.duration = entry.duration ?? 0
+        playback.currentTime = 0
+        selectedCut = nil
+        message = nil
+        recoveries = 0
+        playWhenReady = play
+        let key = entry.source
+        PhonePreparer.shared.attach(key) { [weak self] update in self?.apply(update, for: key) }
+        PhonePreparer.shared.prepare(entry)
+        if source.youtubeID != nil {
+            loading = tr("YouTube 연결 중…", "Connecting to YouTube…")
+            loadTask = Task {
+                do {
+                    try await loadMedia(item, dir: nil)
+                    guard !Task.isCancelled else { return }
+                    loading = nil
+                    updateNowPlaying()
+                    if playWhenReady { playWhenReady = false; playback.play() }
+                } catch is CancellationError {
+                } catch {
+                    loading = nil
+                    message = error.localizedDescription
+                }
+            }
+        } else {
+            loading = tr("에피소드 받는 중…", "Getting the episode…")
+        }
+    }
+
+    /// A step of the preparation of the open draft item.
+    private func apply(_ update: PhonePreparer.Update, for source: String) {
+        guard entry?.source == source, dir == nil else { return }
+        #if DEBUG
+        print("draft update", String(describing: update).prefix(14), "at", Date().formatted(.dateTime.minute().second()),
+              "playing", playback.isPlaying, String(format: "%.1f", playback.currentTime))
+        #endif
+        switch update {
+        case .captions(let words, let language, let separator, let cuts, let title):
+            self.words = words
+            item?.language = language
+            item?.separator = separator
+            item?.title = title
+            replaceCuts(cuts)
+        case .stream(let download, let duration, let title):
+            item?.title = title
+            stream = download
+            if playback.duration <= 0 { playback.duration = duration }
+            let asset = download.asset
+            playback.load(item: AVPlayerItem(asset: asset))
+            loading = nil
+            updateNowPlaying()
+            if playWhenReady { playWhenReady = false; playback.play() }
+            Task {
+                if let d = try? await asset.load(.duration).seconds, d.isFinite, d > 0, entry?.source == source, isDraft {
+                    playback.duration = d
+                }
+            }
+        case .final(let envelope, let cuts, let duration):
+            self.envelope = envelope
+            playback.duration = duration
+            replaceCuts(cuts)
+        case .done(let dir, let item, let sidecar):
+            PhonePreparer.shared.detach(source)
+            if loading != nil, let name = item.media {
+                // A podcast whose server gave no length: played from the finished file.
+                playback.load(dir.appendingPathComponent(name))
+                loading = nil
+                if playWhenReady { playWhenReady = false; playback.play() }
+            }
+            self.item = item
+            self.dir = dir
+            self.sidecar = sidecar
+            onDisk = sidecar
+            earlierStructures = []
+            needsRewrite = false
+            watchSidecar(dir)
+            if let entry { LibraryStore.shared.noteDuration(entry.id, playback.duration) }
+            scheduleSave()  // the marks, position and mode of the time it took
+        case .failed(let text):
+            PhonePreparer.shared.detach(source)
+            loading = nil
+            message = text
+        }
+    }
+
+    /// New boundaries from the preparation; X marks and bookmarks go to the new sentence whose middle lies in a
+    /// marked one (the Mac's `split()`), and the playhead stays where it is.
+    private func replaceCuts(_ new: [Double]) {
+        let end = max(playback.duration, (max(new.last ?? 0, cuts.last ?? 0)) + 1)
+        let oldBounds = [0.0] + cuts + [end], newBounds = [0.0] + new + [end]
+        func carry(_ old: [Bool]) -> [Bool] {
+            zip(newBounds, newBounds.dropFirst()).map { a, b -> Bool in
+                let mid = (a + b) / 2
+                let i = (oldBounds.dropFirst().firstIndex(where: { mid < $0 }) ?? oldBounds.count - 1) - 1
+                return old.indices.contains(i) && old[i]
+            }
+        }
+        skipped = carry(skipped)
+        bookmarked = carry(bookmarked)
+        selectedCut = nil
+        playback.cuts = new
+        rebuildSentenceTexts()
+        updateNowPlaying()
+    }
+
+    private func loadMedia(_ item: PhoneFormat.Item, dir: URL?) async throws {
+        if let name = item.media, let dir {
             let url = dir.appendingPathComponent(name)
             loading = tr("iCloud에서 받는 중…", "Downloading from iCloud…")
             await ICloud.download(url, timeout: 600)
@@ -169,7 +313,7 @@ final class PhonePlayer {
 
     /// An expired stream URL: ask YouTube again and carry on from the same place (as the Mac does).
     private func playbackFailed(_ message: String) {
-        guard isYouTube, recoveries < 2, let item, let dir else {
+        guard isYouTube, recoveries < 2, let item else {
             self.message = message
             return
         }
@@ -272,6 +416,10 @@ final class PhonePlayer {
     /// Adds a cut and selects it, unless it is too close to another cut or an end. Both halves keep the marks.
     @discardableResult
     func addCut(at time: Double) -> Bool {
+        guard !isDraft else {
+            message = tr("구분선을 만드는 중에는 고칠 수 없습니다.", "Boundaries can't be edited while they are being made.")
+            return false
+        }
         guard item != nil, time > Self.minGap, time < playback.duration - Self.minGap,
               !cuts.contains(where: { abs($0 - time) < Self.minGap }) else { return false }
         let segment = cuts.firstIndex { $0 > time } ?? cuts.count
@@ -284,7 +432,7 @@ final class PhonePlayer {
 
     /// Moves a cut, clamped between its neighbours so the indices stay the same.
     func moveCut(_ index: Int, to time: Double) {
-        guard cuts.indices.contains(index) else { return }
+        guard !isDraft, cuts.indices.contains(index) else { return }
         let lower = (index > 0 ? cuts[index - 1] : 0) + Self.minGap
         let upper = (index < cuts.count - 1 ? cuts[index + 1] : playback.duration) - Self.minGap
         guard lower <= upper else { return }
@@ -295,7 +443,7 @@ final class PhonePlayer {
 
     /// Removes a cut: the merged sentence keeps a bookmark if either half had one, an X only if both did.
     func removeCut(_ index: Int) {
-        guard cuts.indices.contains(index) else { return }
+        guard !isDraft, cuts.indices.contains(index) else { return }
         skipped[index] = skipped[index] && skipped[index + 1]
         skipped.remove(at: index + 1)
         bookmarked[index] = bookmarked[index] || bookmarked[index + 1]
@@ -324,7 +472,10 @@ final class PhonePlayer {
 
     private var neighbours: [PlaylistStore.Entry] {
         guard let playlistID else { return [] }
-        return LibraryStore.shared.playlist(playlistID)?.items.filter { LibraryStore.shared.itemDir($0) != nil } ?? []
+        // Items not prepared yet are opened too: they play at once and are prepared meanwhile.
+        return LibraryStore.shared.playlist(playlistID)?.items.filter {
+            LibraryStore.shared.itemDir($0) != nil || $0.mediaSource?.isOnline == true
+        } ?? []
     }
 
     @discardableResult

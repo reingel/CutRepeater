@@ -77,6 +77,7 @@ struct PlayerScreen: View {
         case .file(let url): kind = url.pathExtension.uppercased()
         case nil: kind = ""
         }
+        if let preparing = player.preparing { return kind + " · " + preparing + "…" }
         return kind + tr(" · 문장 \(player.currentSegment + 1) / \(player.cuts.count + 1)",
                          " · Sentence \(player.currentSegment + 1) of \(player.cuts.count + 1)")
     }
@@ -131,7 +132,7 @@ struct PlayerScreen: View {
             }
         }
         .overlay(alignment: .top) {
-            if showsWaveform && player.loading == nil { CutEditBar().padding(.top, 8) }
+            if showsWaveform && player.loading == nil && !player.isDraft { CutEditBar().padding(.top, 8) }
         }
         .overlay(alignment: .topLeading) {
             if player.showsVideo {
@@ -142,6 +143,12 @@ struct PlayerScreen: View {
                 }
                 .padding(10)
                 .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .top) {
+            // Made in the background while it plays: what is being done now.
+            if let preparing = player.preparing, player.loading == nil {
+                PreparingChip(text: preparing).padding(.top, 8)
             }
         }
         .frame(height: player.showsVideo ? 230 : 200)
@@ -570,7 +577,7 @@ struct WaveformEditor: View {
     }
 
     private func tap(_ x: CGFloat, width: CGFloat) {
-        if let i = cut(near: x, width: width) {
+        if !player.isDraft, let i = cut(near: x, width: width) {  // boundaries are edited once they are made
             player.selectedCut = i
             player.playback.pause()
             player.playback.seek(to: player.cuts[i])
@@ -697,6 +704,22 @@ struct WaveformEditor: View {
         context.fill(Path { p in
             p.move(to: CGPoint(x: px - 6, y: 0)); p.addLine(to: CGPoint(x: px + 6, y: 0)); p.addLine(to: CGPoint(x: px, y: 9)); p.closeSubpath()
         }, with: .color(.yellow))
+    }
+}
+
+/// A small glass chip with a spinner: what the background preparation is doing.
+struct PreparingChip: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            ProgressView().controlSize(.mini).tint(Theme.accent)
+            Text(text + "…").font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(.white).lineLimit(1)
+        }
+        .padding(.horizontal, 12).frame(height: 28)
+        .glassPanel(cornerRadius: 14)
+        .allowsHitTesting(false)
+        .transition(.opacity)
     }
 }
 

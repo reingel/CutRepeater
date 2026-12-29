@@ -45,8 +45,11 @@ struct LibraryView: View {
             } else {
                 content
             }
-            MiniPlayer { playing = true }
-                .padding(.horizontal, 16).padding(.bottom, 8)
+            VStack(spacing: 8) {
+                backgroundWork
+                MiniPlayer { playing = true }
+            }
+            .padding(.horizontal, 16).padding(.bottom, 8)
         }
         .overlay(alignment: .top) {
             if store.library != nil, let error = store.errorMessage {
@@ -93,6 +96,27 @@ struct LibraryView: View {
             Button(tr("새 분류", "New Category")) { ask(.newCategory) }
         }
         .task(id: store.library?.exported) { openForTest() }
+    }
+
+    /// Items being prepared in the background (subtitles, waveform, sentences): the first with its step, and how
+    /// many more.
+    @ViewBuilder private var backgroundWork: some View {
+        let work = PhonePreparer.shared.stage.sorted { $0.key < $1.key }
+        if let (source, step) = work.first {
+            let title = store.library?.playlists.lazy.flatMap(\.items).first { $0.source == source }?.title ?? source
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.mini).tint(Theme.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.caption.weight(.medium)).lineLimit(1)
+                    Text(step + "…" + (work.count > 1 ? tr(" · 외 \(work.count - 1)개", " · \(work.count - 1) more") : ""))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .glassPanel(cornerRadius: 14)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 
     private var content: some View {
@@ -209,15 +233,13 @@ struct LibraryView: View {
             ForEach(Array(list.items.enumerated()), id: \.element.id) { i, entry in
                 let sent = store.itemDir(entry) != nil
                 Button {
-                    guard sent else {
-                        // Prepared here (captions, waveform, sentences), then opened.
-                        PhonePreparer.shared.prepare(entry) {
-                            PhonePlayer.shared.open(entry, in: list.id, play: true)
-                            playing = true
-                        }
+                    // A tap plays at once; an item not prepared yet is prepared meanwhile (`PhonePlayer.openDraft`).
+                    guard sent || entry.mediaSource?.isOnline == true else {
+                        store.errorMessage = tr("파일은 맥에서 보내야 합니다. 맥에서 한 번 열면 다음 동기화 때 옵니다.",
+                                                "Files come from the Mac: open it once there and it is sent with the next sync.")
                         return
                     }
-                    PhonePlayer.shared.open(entry, in: list.id, play: true)  // a tap plays at once
+                    PhonePlayer.shared.open(entry, in: list.id, play: true)
                     playing = true
                 } label: {
                     EntryRow(entry: entry, sent: sent, progress: store.progress(entry),
@@ -419,13 +441,13 @@ struct EntryRow: View {
         }
         .padding(12)
         .contentShape(Rectangle())
-        .opacity(sent || preparing != nil ? 1 : 0.5)
+        .opacity(sent || preparing != nil || entry.mediaSource?.isOnline == true ? 1 : 0.5)
     }
 
     private var meta: String {
         var parts = [kind]
         if let preparing { parts.append(preparing + "…") }
-        else if !sent { parts.append(entry.mediaSource?.isOnline == true ? tr("탭하여 준비", "Tap to prepare") : tr("맥에서 보내야 함", "Send from the Mac")) }
+        else if !sent, entry.mediaSource?.isOnline != true { parts.append(tr("맥에서 보내야 함", "Send from the Mac")) }
         else if let d = entry.duration { parts.append(Self.time(d)) }
         return parts.joined(separator: " · ")
     }

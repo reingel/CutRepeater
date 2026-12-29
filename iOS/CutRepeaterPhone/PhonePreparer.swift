@@ -9,8 +9,12 @@ import YouTubeKit
 ///   temporary file, then dropped), sentences and boundaries with the Mac's own code (`SentenceSegmenter`,
 ///   `SentenceSplitter`).
 /// - Apple Podcasts: the episode from the iTunes Lookup API, downloaded once into the item folder as `media.<ext>`
-///   (the Mac then takes this copy as its own, so the boundaries fit the same audio), split on pauses only.
+///   (the Mac then takes this copy as its own, so the boundaries fit the same audio), split on pauses only. The
+///   download is played while it comes in (`ProgressiveDownload`): one request, so the player hears the same ads.
 /// Items without usable subtitles are split on pauses; Whisper runs on the Mac.
+///
+/// Each step is reported as it is done (`Update`), so the player can start at once and take the subtitles, then the
+/// waveform and boundaries, as they come (`PhonePlayer.apply`).
 @Observable
 @MainActor
 final class PhonePreparer {
@@ -24,6 +28,37 @@ final class PhonePreparer {
         var errorDescription: String? { if case .message(let m) = self { m } else { nil } }
     }
 
+    enum Update: @unchecked Sendable {
+        /// Subtitle words, and boundaries between their sentences (not snapped to pauses yet).
+        case captions(words: [TimedWord], language: String?, separator: String, cuts: [Double], title: String)
+        /// A podcast being downloaded, playable already.
+        case stream(ProgressiveDownload, duration: Double, title: String)
+        /// The waveform and the final boundaries.
+        case final(envelope: Envelope, cuts: [Double], duration: Double)
+        /// Written to the item folder: from here on the item is an ordinary one.
+        case done(dir: URL, item: PhoneFormat.Item, sidecar: Sidecar)
+        case failed(String)
+    }
+
+    /// Updates so far by source, for a listener that comes later (the item opened while it was being prepared).
+    @ObservationIgnored private var updates: [String: [Update]] = [:]
+    @ObservationIgnored private var listeners: [String: (Update) -> Void] = [:]
+
+    /// The player follows an item's preparation: what happened so far, then each update as it comes.
+    func attach(_ source: String, _ listener: @escaping (Update) -> Void) {
+        listeners[source] = listener
+        updates[source]?.forEach(listener)
+    }
+
+    func detach(_ source: String) { listeners[source] = nil }
+
+    func isPreparing(_ source: String) -> Bool { stage[source] != nil }
+
+    private func emit(_ source: String, _ update: Update) {
+        updates[source, default: []].append(update)
+        listeners[source]?(update)
+    }
+
     /// Prepares the entry unless it is under way already; `then` runs once it is ready.
     func prepare(_ entry: PlaylistStore.Entry, then: (() -> Void)? = nil) {
         guard stage[entry.source] == nil, let source = entry.mediaSource,
@@ -33,17 +68,24 @@ final class PhonePreparer {
                                                   "Files come from the Mac: open it once there and it is sent with the next sync.")
             return
         }
-        stage[entry.source] = tr("준비 중", "Preparing")
+        let key = entry.source
+        stage[key] = tr("준비 중", "Preparing")
+        updates[key] = []
         let report: @Sendable (String) -> Void = { text in
-            Task { @MainActor in if PhonePreparer.shared.stage[entry.source] != nil { PhonePreparer.shared.stage[entry.source] = text } }
+            Task { @MainActor in if PhonePreparer.shared.stage[key] != nil { PhonePreparer.shared.stage[key] = text } }
+        }
+        let emit: @Sendable (Update) async -> Void = { update in
+            await MainActor.run { PhonePreparer.shared.emit(key, update) }
         }
         Task {
             do {
                 let done = try await Task.detached(priority: .userInitiated) {
-                    try await Self.prepare(source, title: entry.title, folder: folder, report: report)
+                    try await Self.prepare(source, title: entry.title, folder: folder, report: report, emit: emit)
                 }.value
-                stage[entry.source] = nil
+                stage[key] = nil
                 LibraryStore.shared.markPrepared(source, key: PhoneFormat.key(for: source), title: done.title, duration: done.duration)
+                self.emit(key, .done(dir: done.dir, item: done.item, sidecar: done.sidecar))
+                updates[key] = nil
                 if done.weak {
                     LibraryStore.shared.errorMessage = tr("자동 자막에 문장 부호가 거의 없어 문장이 길 수 있습니다. 맥에서 Whisper로 받아쓰면 더 잘 나뉩니다.",
                                                           "The automatic captions have hardly any punctuation, so sentences may run long. Whisper on the Mac splits better.")
@@ -53,8 +95,11 @@ final class PhonePreparer {
                 }
                 then?()
             } catch {
-                stage[entry.source] = nil
-                LibraryStore.shared.errorMessage = tr("준비하지 못했습니다: ", "Couldn't prepare it: ") + error.localizedDescription
+                stage[key] = nil
+                let message = tr("준비하지 못했습니다: ", "Couldn't prepare it: ") + error.localizedDescription
+                self.emit(key, .failed(message))
+                updates[key] = nil
+                LibraryStore.shared.errorMessage = message
             }
         }
     }
@@ -65,12 +110,16 @@ final class PhonePreparer {
         var untranscribed: Bool
         /// Automatic captions with hardly any sentence punctuation.
         var weak: Bool
+        var dir: URL
+        var item: PhoneFormat.Item
+        var sidecar: Sidecar
     }
 
     // MARK: Work (off the main actor)
 
     private nonisolated static func prepare(_ source: MediaSource, title: String, folder: URL,
-                                            report: @escaping @Sendable (String) -> Void) async throws -> Done {
+                                            report: @escaping @Sendable (String) -> Void,
+                                            emit: @escaping @Sendable (Update) async -> Void) async throws -> Done {
         let dir = folder.appendingPathComponent(PhoneFormat.itemsFolder).appendingPathComponent(PhoneFormat.key(for: source), isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var title = title
@@ -80,6 +129,7 @@ final class PhonePreparer {
         var weak = false
         let envelope: Envelope
         var media: String?
+        let params = SplitParams()
 
         switch source {
         case .youtube(let id):
@@ -91,13 +141,24 @@ final class PhonePreparer {
                     if let data = try? await YouTubeCaptions.json3(choice.track) {
                         let parsed = SentenceSegmenter.parseJSON3(data)
                         if !parsed.isEmpty {
-                            words = parsed
+                            words = parsed.sorted { $0.start < $1.start }
                             tag = (choice.isAuto ? "auto:" : "youtube:") + choice.language
                             // Kept as the Mac keeps them, with a word that Whisper on the Mac does better.
                             weak = choice.isAuto && SentenceSegmenter.needsWhisper(parsed)
                         }
                     }
                 }
+            }
+            if !words.isEmpty {
+                // Sentences to study by at once: their boundaries halfway through the gaps between them.
+                let cues = SentenceSegmenter.sentences(words, params: params, language: language)
+                var cuts: [Double] = []
+                for (a, b) in zip(cues, cues.dropFirst()) {
+                    let t = (a.end + b.start) / 2
+                    if t - (cuts.last ?? 0) >= 0.2 { cuts.append(t) }
+                }
+                await emit(.captions(words: words, language: language,
+                               separator: SentenceSegmenter.joinsWithoutSpaces(language) ? "" : " ", cuts: cuts, title: title))
             }
             report(tr("소리 받는 중", "Getting the audio"))
             let audio = try await youtubeAudio(id, report: report)
@@ -107,18 +168,26 @@ final class PhonePreparer {
 
         case .podcast(let show, let episode):
             report(tr("에피소드 찾는 중", "Finding the episode"))
-            let info = try await podcastEpisode(show: show, episode: episode)
-            if LibraryStore.isPlaceholder(title, for: source) { title = info.title }
-            let ext = ["mp3", "m4a", "aac", "mp4", "wav"].contains(info.url.pathExtension.lowercased()) ? info.url.pathExtension.lowercased() : "mp3"
-            let name = "media.\(ext)"
-            let target = dir.appendingPathComponent(name)
-            if !FileManager.default.fileExists(atPath: target.path) {
+            let name: String
+            let target: URL
+            if let existing = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.first(where: { $0.hasPrefix("media.") }) {
+                name = existing  // downloaded before (an earlier try stopped after it)
+                target = dir.appendingPathComponent(name)
+            } else {
+                let info = try await podcastEpisode(show: show, episode: episode)
+                if LibraryStore.isPlaceholder(title, for: source) { title = info.title }
+                let ext = ["mp3", "m4a", "aac", "mp4", "wav"].contains(info.url.pathExtension.lowercased()) ? info.url.pathExtension.lowercased() : "mp3"
+                name = "media.\(ext)"
+                target = dir.appendingPathComponent(name)
                 report(tr("에피소드 내려받는 중", "Downloading the episode"))
-                let (temp, response) = try await URLSession.shared.download(from: info.url)
-                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                    throw Failure.message(tr("에피소드를 내려받지 못했습니다 (HTTP \(http.statusCode)).", "Couldn't download the episode (HTTP \(http.statusCode))."))
-                }
-                try FileManager.default.moveItem(at: temp, to: target)
+                let download = ProgressiveDownload(url: info.url, ext: ext, name: episode)
+                download.onProgress = { report(tr("에피소드 내려받는 중 \(Int($0 * 100))%", "Downloading the episode \(Int($0 * 100))%")) }
+                download.start()
+                // Played while it downloads, when the server gives its length (needed to play a partial file).
+                if try await download.waitForResponse() { await emit(.stream(download, duration: info.duration, title: title)) }
+                let file = try await download.waitForFile()
+                try? FileManager.default.removeItem(at: target)
+                try FileManager.default.copyItem(at: file, to: target)
             }
             media = name
             report(tr("파형 분석 중", "Analyzing the waveform"))
@@ -130,7 +199,6 @@ final class PhonePreparer {
 
         report(tr("문장 나누는 중", "Splitting into sentences"))
         let duration = Double(envelope.count) * Envelope.hop
-        let params = SplitParams()
         var cuts = SentenceSplitter.split(envelope, params: params, duration: duration)
         if !words.isEmpty {
             let cues = SentenceSegmenter.sentences(words, params: params, language: language)
@@ -139,6 +207,7 @@ final class PhonePreparer {
                                                               params: params, duration: duration)
             }
         }
+        await emit(.final(envelope: envelope, cuts: cuts, duration: duration))
         let flags = Array(repeating: false, count: cuts.count + 1)
         let sidecar = Sidecar(cuts: cuts, params: params, repeatMode: false, edited: false, position: nil,
                               skipped: flags, bookmarked: flags, subtitleSource: tag)
@@ -152,13 +221,13 @@ final class PhonePreparer {
         pretty.dateEncodingStrategy = .iso8601
         let sorted = JSONEncoder()
         sorted.outputFormatting = [.sortedKeys]
-        try sorted.encode(words.sorted { $0.start < $1.start }.map(PhoneFormat.Word.init))
+        try sorted.encode(words.map(PhoneFormat.Word.init))
             .write(to: dir.appendingPathComponent("words.json"), options: .atomic)
         try EnvelopeCache.encode(envelope).write(to: dir.appendingPathComponent("envelope.bin"), options: .atomic)
         try pretty.encode(sidecar).write(to: dir.appendingPathComponent("sidecar.json"), options: .atomic)
         // Last: item.json marks the folder as complete (`PhoneSync.isExported` on the Mac).
         try pretty.encode(item).write(to: dir.appendingPathComponent("item.json"), options: .atomic)
-        return Done(title: title, duration: duration, untranscribed: words.isEmpty, weak: weak)
+        return Done(title: title, duration: duration, untranscribed: words.isEmpty, weak: weak, dir: dir, item: item, sidecar: sidecar)
     }
 
     /// The smallest audio-only stream, downloaded in 4 MB ranges (googlevideo sends open-ended requests at about
@@ -242,7 +311,7 @@ final class PhonePreparer {
     }
 
     /// An episode's audio link and title from the iTunes Lookup API (the show's latest 200 episodes).
-    private nonisolated static func podcastEpisode(show: String, episode: String) async throws -> (url: URL, title: String) {
+    private nonisolated static func podcastEpisode(show: String, episode: String) async throws -> (url: URL, title: String, duration: Double) {
         var parts = URLComponents(string: "https://itunes.apple.com/lookup")!
         parts.queryItems = [.init(name: "id", value: show), .init(name: "entity", value: "podcastEpisode"), .init(name: "limit", value: "200")]
         let (data, _) = try await URLSession.shared.data(from: parts.url!)
@@ -252,7 +321,7 @@ final class PhonePreparer {
             throw Failure.message(tr("에피소드를 찾지 못했습니다(최근 200개에 없음). 맥에서 열어 주세요.",
                                      "Couldn't find the episode (not among the latest 200). Open it on the Mac."))
         }
-        return (url, r["trackName"] as? String ?? episode)
+        return (url, r["trackName"] as? String ?? episode, ((r["trackTimeMillis"] as? NSNumber)?.doubleValue ?? 0) / 1000)
     }
 }
 
