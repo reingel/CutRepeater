@@ -21,7 +21,8 @@ struct PlayerScreen: View {
     @State private var mediaTwoFingerStart = Date.distantPast
     /// Pulled down from the media: how far the screen follows the finger (nil = not a pull, e.g. a scrub).
     @State private var pull: CGFloat = 0
-    @State private var pulling: Bool?
+    @State private var mediaGesture = MediaGesture.undecided
+    enum MediaGesture: Equatable { case undecided, none, pull(CGFloat), page(CGFloat) }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -97,25 +98,6 @@ struct PlayerScreen: View {
                     }
                     .offset(x: -CGFloat(mediaPage) * geo.size.width + mediaDrag)
                     .animation(.snappy, value: mediaPage)
-                    .gesture(TwoFingerSwipe { phase, dx in
-                        switch phase {
-                        case .began:
-                            mediaTwoFingerStart = Date()
-                        case .changed:
-                            // A pinch on the waveform is not a page swipe; a clear sideways move is not a pinch.
-                            if !player.waveformPinching && abs(dx) > 24 { player.waveformSwiping = true }
-                            mediaDrag = player.waveformPinching ? 0
-                                : (mediaPage == 0 && dx > 0) || (mediaPage == 1 && dx < 0) ? dx / 4 : dx
-                        case .ended:
-                            player.waveformSwiping = false
-                            let dx = player.waveformPinching ? 0 : dx
-                            withAnimation(.snappy) {
-                                if dx < -geo.size.width / 5 { mediaPage = 1 } else if dx > geo.size.width / 5 { mediaPage = 0 }
-                                mediaDrag = 0
-                            }
-                            if mediaPage == 0 { player.selectedCut = nil }
-                        }
-                    })
                 }
                 .clipped()
             } else {
@@ -153,24 +135,47 @@ struct PlayerScreen: View {
         }
         .frame(height: player.showsVideo ? 230 : 200)
         .clipped()
-        // Pulled down: the screen follows the finger, and far enough (or flicked) it goes back to the playlists.
-        .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .onChanged { value in
-                let t = value.translation
-                if pulling == nil {  // decided once: a clearly downward start is a pull, anything else is not
-                    pulling = t.height > 0 && t.height > 2 * abs(t.width) && !player.waveformPinching && !player.waveformSwiping
+        // One UIKit pan for both, decided by the fingers: one finger pulled down makes the screen follow it
+        // (far enough or flicked, back to the playlists); two fingers sideways switch picture ↔ waveform.
+        // (Two nested pans made SwiftUI hold each back for the other, so neither worked.)
+        .gesture(MediaPan { phase, touches, t, velocity, width in
+            switch phase {
+            case .began, .changed:
+                if mediaGesture == .undecided {
+                    if touches >= 2 {
+                        if player.showsVideo { mediaGesture = .page(t.width); mediaTwoFingerStart = Date() }
+                        else { mediaGesture = .none }
+                    } else if hypot(t.width, t.height) > 10 {
+                        mediaGesture = t.height > 0 && t.height > 2 * abs(t.width) && !player.waveformPinching
+                            ? .pull(t.height) : .none
+                    }
                 }
-                if pulling == true { pull = max(0, t.height) }
+                switch mediaGesture {
+                case .pull(let from): pull = max(0, t.height - from + 10)
+                case .page(let from):
+                    let dx = t.width - from
+                    if !player.waveformPinching && abs(dx) > 24 { player.waveformSwiping = true }
+                    mediaDrag = player.waveformPinching ? 0
+                        : (mediaPage == 0 && dx > 0) || (mediaPage == 1 && dx < 0) ? dx / 4 : dx
+                default: break
+                }
+            case .ended:
+                defer { mediaGesture = .undecided }
+                switch mediaGesture {
+                case .pull:
+                    if pull > 120 || velocity > 900 { dismiss() } else { withAnimation(.snappy) { pull = 0 } }
+                case .page(let from):
+                    player.waveformSwiping = false
+                    let dx = player.waveformPinching ? 0 : t.width - from
+                    withAnimation(.snappy) {
+                        if dx < -width / 5 { mediaPage = 1 } else if dx > width / 5 { mediaPage = 0 }
+                        mediaDrag = 0
+                    }
+                    if mediaPage == 0 { player.selectedCut = nil }
+                default: break
+                }
             }
-            .onEnded { value in
-                defer { pulling = nil }
-                guard pulling == true else { return }
-                if pull > 120 || value.predictedEndTranslation.height > 300 {
-                    dismiss()
-                } else {
-                    withAnimation(.snappy) { pull = 0 }
-                }
-            })
+        })
     }
 
     /// The current sentence's subtitle; while a boundary is selected, the end of the sentence before it
@@ -777,6 +782,40 @@ struct LongPressAt: UIGestureRecognizerRepresentable {
 
     func handleUIGestureRecognizerAction(_ press: UILongPressGestureRecognizer, context: Context) {
         if press.state == .began { action(context.converter.localLocation) }
+    }
+}
+
+/// One or two fingers moving over the media (in window space): the pull-down and the page swipe.
+/// It never takes the touches from the waveform's own taps, drags and pinches.
+struct MediaPan: UIGestureRecognizerRepresentable {
+    enum Phase { case began, changed, ended }
+    /// Phase, number of touches, translation, vertical velocity, width of the view.
+    let action: (Phase, Int, CGSize, CGFloat, CGFloat) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 2
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let t = pan.translation(in: nil)
+        let size = CGSize(width: t.x, height: t.y)
+        let width = pan.view?.bounds.width ?? 390
+        switch pan.state {
+        case .began: action(.began, pan.numberOfTouches, size, 0, width)
+        case .changed: action(.changed, pan.numberOfTouches, size, 0, width)
+        case .ended, .cancelled, .failed: action(.ended, pan.numberOfTouches, size, pan.velocity(in: nil).y, width)
+        default: break
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
 }
 
