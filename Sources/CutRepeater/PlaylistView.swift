@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import SwiftUI
+import os
 
 /// Playlist ▸ Show Playlist (⇧⌘L): the named playlists, the active one's items in order.
 /// Continuous mode plays on into the next item; in repeat mode the sentence keys cross items.
@@ -8,19 +9,32 @@ struct PlaylistView: View {
     static let windowID = "playlist"
 
     let model: ProjectModel
-    @Bindable private var store = PlaylistStore.shared
-    @ViewState private var selection = Set<UUID>()
+    @Bindable fileprivate var store = PlaylistStore.shared
+    @ViewState fileprivate var selection = Set<UUID>()
     /// The name sheet: renaming a list, or naming a new one.
     @ViewState private var naming: Naming?
     @ViewState private var dropTargeted = false
-    /// The playlist or category row an item is being dragged over.
-    @ViewState private var dropRow: String?
     /// Spring-loading: hovering a drag over a category opens it in the middle column.
     @ViewState private var springTask: Task<Void, Never>?
     /// The Add Link sheet (the ⌘U sheet, adding instead of opening).
     @ViewState private var addingLink = false
     /// Filters the items shown by title or link.
-    @ViewState private var search = ""
+    @ViewState fileprivate var search = ""
+    /// A playlist was deleted here: the active list changing does not show another category.
+    @ViewState private var keepsCategory = false
+    /// Dragging in the left and middle columns (reordering, or dropping on a row).
+    @ViewState fileprivate var categoryDrag = ColumnDrag()
+    @ViewState fileprivate var playlistDrag = ColumnDrag()
+    /// The item a ⇧-click selects from.
+    @ViewState fileprivate var selectionAnchor: UUID?
+    /// The dragged item as drawn here under the pointer (the system's drag picture is empty, so a drop shows
+    /// only this moving into its place).
+    @ViewState fileprivate var ghost = DragGhost()
+    /// Items are being reordered by dragging (those dragged are dimmed).
+    @ViewState fileprivate var reordering = false
+    /// Where each item is shown, in `itemSpace` (kept out of the view's state: it changes as they move).
+    @ViewState fileprivate var itemFrames = FrameBox()
+    fileprivate static let itemSpace = "playlistItems"
     @Environment(\.dismissWindow) private var dismissWindow
 
     /// The category chosen in the left column, UserDefaults `playlistLanguage`. Always one that
@@ -30,7 +44,7 @@ struct PlaylistView: View {
     /// all of them, or only those in no playlist (UserDefaults `playlistAllFilter`).
     static let allKey = "\u{1}all"
     @AppStorage("playlistAllFilter") private var allFilter: MediaIndex.Filter = .all
-    private var showsAll: Bool { language == Self.allKey }
+    fileprivate var showsAll: Bool { language == Self.allKey }
     private var index: MediaIndex { MediaIndex.shared }
     /// How the right column shows the items (UserDefaults `playlistViewMode`).
     @AppStorage("playlistViewMode") private var viewMode: ViewMode = .list
@@ -102,6 +116,7 @@ struct PlaylistView: View {
         .onChange(of: store.activeID) {
             selection = []
             // Opening from elsewhere (⌘], the main window) keeps the columns on the active list.
+            if keepsCategory { keepsCategory = false; return }
             if let category = store.active.language, category != language { language = category }
         }
         .onAppear {
@@ -121,7 +136,7 @@ struct PlaylistView: View {
     }
 
     /// The active playlist is the one shown (false while an empty category is chosen).
-    private var showsActive: Bool { store.active.language == language }
+    fileprivate var showsActive: Bool { store.active.language == language }
 
     private func commit(_ kind: Naming.Kind, _ name: String) {
         guard !name.isEmpty else { return }
@@ -139,23 +154,26 @@ struct PlaylistView: View {
 
     private var languageColumn: some View {
         VStack(spacing: 0) {
-            List(selection: Binding<String?>(get: { language }, set: { if let c = $0 { choose(c) } })) {
-                allRow.tag(Self.allKey)
-                ForEach(store.languages, id: \.self) { name in
-                    categoryRow(name).tag(name)
+            ScrollView(.vertical) {
+                VStack(spacing: 1) {
+                    columnRow(selected: language == Self.allKey) { allRow }
+                        .onTapGesture { choose(Self.allKey) }
+                    ForEach(store.languages, id: \.self) { name in
+                        categoryRow(name)
+                    }
                 }
-                .onMove { store.moveLanguages(from: $0, to: $1) }
+                .overlay(alignment: .topLeading) {
+                    ColumnGhostView(state: categoryDrag) { key in
+                        AnyView(columnRow(selected: false) { categoryLabel(String(key.dropFirst("category:".count))) })
+                    }
+                }
+                .coordinateSpace(.named("categories"))
+                .onDrop(of: [.plainText, .utf8PlainText, .text], delegate: categoryDrop)
+                .padding(.vertical, 6)
             }
-            .contextMenu(forSelectionType: String.self) { names in
-                let name = names.count == 1 && names.first != Self.allKey ? names.first : nil
-                Button(tr("이름 바꾸기…", "Rename…")) { if let name { naming = Naming(kind: .renameLanguage(name), name: name) } }
-                    .disabled(name == nil)
-                Button(tr("삭제…", "Delete…")) { if let name { confirmDeleteLanguage(name) } }
-                    .disabled(name == nil || store.languages.count < 2)
-                Divider()
+            .contentShape(Rectangle())
+            .contextMenu {
                 Button(tr("새 분류…", "New Category…")) { naming = Naming(kind: .newLanguage, name: "") }
-            } primaryAction: { names in
-                if let name = names.first, name != Self.allKey { naming = Naming(kind: .renameLanguage(name), name: name) }
             }
             Divider()
             HStack(spacing: 4) {
@@ -179,29 +197,71 @@ struct PlaylistView: View {
         }
     }
 
-    private func categoryRow(_ name: String) -> some View {
-        let key = "category:" + name
-        return HStack {
+    private func categoryLabel(_ name: String) -> some View {
+        HStack {
             Image(systemName: "folder").foregroundStyle(.secondary)
             Text(name).lineLimit(1)
             Spacer()
             Text("\(store.playlists(in: name).count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
-        .modifier(DropHighlight(on: dropRow == key))
-        .dropDestination(for: String.self) { items, _ in
-            dropPlaylists(items, category: name)
-        } isTargeted: { on in
-            highlight(key, on)
-            // Held over a category for a moment, a dragged item opens it, like a Finder folder,
-            // so it can be dropped on one of its playlists.
-            springTask?.cancel()
-            guard on, name != language else { return }
-            springTask = Task {
-                try? await Task.sleep(for: .milliseconds(700))
-                guard !Task.isCancelled, dropRow == key else { return }
-                language = name
+    }
+
+    private func categoryRow(_ name: String) -> some View {
+        let key = "category:" + name
+        return columnRow(selected: language == name, target: categoryDrag.hover == key) { categoryLabel(name) }
+            .contentShape(Rectangle())
+            .gesture(TapGesture(count: 2).onEnded { naming = Naming(kind: .renameLanguage(name), name: name) }
+                .exclusively(before: TapGesture().onEnded { choose(name) }))
+            .contextMenu {
+                Button(tr("이름 바꾸기…", "Rename…")) { naming = Naming(kind: .renameLanguage(name), name: name) }
+                Button(tr("삭제…", "Delete…")) { confirmDeleteLanguage(name) }.disabled(store.languages.count < 2)
+                Divider()
+                Button(tr("새 분류…", "New Category…")) { naming = Naming(kind: .newLanguage, name: "") }
             }
-        }
+            .modifier(ColumnDragSource(state: categoryDrag, key: key, space: "categories", kind: .category(name)))
+    }
+
+    /// A row of the left or middle column, as a list row: the selected one filled, a drop target outlined.
+    private func columnRow<Content: View>(selected: Bool, target: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.accentColor.opacity(0.3) : target ? Color.accentColor.opacity(0.2) : .clear,
+                        in: RoundedRectangle(cornerRadius: 5))
+            .overlay { if target { RoundedRectangle(cornerRadius: 5).stroke(Color.accentColor, lineWidth: 1.5) } }
+            .padding(.horizontal, 6)
+    }
+
+    /// Categories: dragged ones are reordered; a playlist dropped on one moves into it; held over one, a dragged
+    /// playlist or item opens it (like a Finder folder), so it can then be dropped on one of its playlists.
+    private var categoryDrop: ColumnDrop {
+        ColumnDrop(
+            state: categoryDrag, space: "categories",
+            reorders: { if case .category = $0 { true } else { false } },
+            keys: { store.languages.map { "category:" + $0 } },
+            apply: { store.setLanguageOrder($0.map { String($0.dropFirst("category:".count)) }) },
+            accepts: { kind in
+                switch kind {
+                case .playlist, .entries: true
+                default: false
+                }
+            },
+            hovered: { key in
+                springTask?.cancel()
+                guard let key, key.hasPrefix("category:") else { return }
+                let name = String(key.dropFirst("category:".count))
+                guard name != language else { return }
+                springTask = Task {
+                    try? await Task.sleep(for: .milliseconds(700))
+                    guard !Task.isCancelled, categoryDrag.hover == key else { return }
+                    language = name
+                }
+            },
+            dropped: { key in
+                guard key.hasPrefix("category:"), case .playlist(let id) = Drag.kind else { return false }
+                return dropPlaylists([Drag.playlist(id)], category: String(key.dropFirst("category:".count)))
+            })
     }
 
     private func confirmDeleteLanguage(_ name: String) {
@@ -250,25 +310,25 @@ struct PlaylistView: View {
 
     private var listColumn: some View {
         VStack(spacing: 0) {
-            List(selection: Binding<UUID?>(get: { store.activeID }, set: { if let id = $0 { store.activeID = id } })) {
-                ForEach(shownPlaylists) { list in
-                    playlistRow(list).tag(list.id)
-                }
-            }
-            .contextMenu(forSelectionType: UUID.self) { ids in
-                let id = ids.count == 1 ? ids.first : nil
-                Button(tr("이름 바꾸기…", "Rename…")) { if let id { rename(id) } }.disabled(id == nil)
-                Menu(tr("분류", "Category")) {
-                    ForEach(store.languages, id: \.self) { name in
-                        Button(name) { if let id { store.setLanguage(id, to: name) } }
+            ScrollView(.vertical) {
+                VStack(spacing: 1) {
+                    ForEach(shownPlaylists) { list in
+                        playlistRow(list)
                     }
                 }
-                .disabled(id == nil)
-                Button(tr("삭제…", "Delete…")) { if let id { confirmDelete(id) } }.disabled(id == nil)
-                Divider()
+                .overlay(alignment: .topLeading) {
+                    ColumnGhostView(state: playlistDrag) { key in
+                        let id = UUID(uuidString: String(key.dropFirst("playlist:".count)))
+                        return AnyView(columnRow(selected: false) { playlistLabel(store.playlists.first { $0.id == id }) })
+                    }
+                }
+                .coordinateSpace(.named("playlists"))
+                .onDrop(of: [.plainText, .utf8PlainText, .text], delegate: playlistDrop)
+                .padding(.vertical, 6)
+            }
+            .contentShape(Rectangle())
+            .contextMenu {
                 Button(tr("새 재생 목록…", "New Playlist…")) { newPlaylist() }
-            } primaryAction: { ids in
-                if let id = ids.first { rename(id) }  // double-click renames
             }
             Divider()
             HStack(spacing: 4) {
@@ -283,29 +343,57 @@ struct PlaylistView: View {
         }
     }
 
+    private func playlistLabel(_ list: PlaylistStore.Playlist?) -> some View {
+        HStack {
+            Text(list?.name ?? "").lineLimit(1)
+            Spacer()
+            Text("\(list?.items.count ?? 0)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        }
+    }
+
     private func playlistRow(_ list: PlaylistStore.Playlist) -> some View {
         let key = "playlist:" + list.id.uuidString
-        return HStack {
-            Text(list.name).lineLimit(1)
-            Spacer()
-            Text("\(list.items.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-        }
-        .modifier(DropHighlight(on: dropRow == key))
-        .itemProvider { NSItemProvider(object: Drag.playlist(list.id) as NSString) }
-        .dropDestination(for: String.self) { items, _ in
-            dropEntries(items, into: list.id)
-        } isTargeted: { highlight(key, $0) }
+        return columnRow(selected: store.activeID == list.id, target: playlistDrag.hover == key) { playlistLabel(list) }
+            .contentShape(Rectangle())
+            .gesture(TapGesture(count: 2).onEnded { rename(list.id) }  // double-click renames
+                .exclusively(before: TapGesture().onEnded { store.activeID = list.id }))
+            .contextMenu {
+                Button(tr("이름 바꾸기…", "Rename…")) { rename(list.id) }
+                Menu(tr("분류", "Category")) {
+                    ForEach(store.languages, id: \.self) { name in
+                        Button(name) { store.setLanguage(list.id, to: name) }
+                    }
+                }
+                Button(tr("삭제…", "Delete…")) { confirmDelete(list.id) }
+                Divider()
+                Button(tr("새 재생 목록…", "New Playlist…")) { newPlaylist() }
+            }
+            .modifier(ColumnDragSource(state: playlistDrag, key: key, space: "playlists", kind: .playlist(list.id)))
+    }
+
+    /// Playlists: dragged ones are reordered (within the category); items dropped on one move (or, from All Items,
+    /// are copied) into it.
+    private var playlistDrop: ColumnDrop {
+        ColumnDrop(
+            state: playlistDrag, space: "playlists",
+            reorders: { if case .playlist = $0 { true } else { false } },
+            keys: { shownPlaylists.map { "playlist:" + $0.id.uuidString } },
+            apply: { keys in
+                store.setPlaylistOrder(in: language, keys.compactMap { UUID(uuidString: String($0.dropFirst("playlist:".count))) })
+            },
+            accepts: { $0 == .entries },
+            hovered: { _ in },
+            dropped: { key in
+                guard let id = UUID(uuidString: String(key.dropFirst("playlist:".count))) else { return false }
+                return dropEntries([Drag.entries(Drag.current)], into: id)
+            })
     }
 
     // MARK: Dragging items to a playlist, playlists to a category
 
     /// The dragged entry, or the whole selection when it is part of it.
-    private func dragged(_ id: UUID) -> Set<UUID> {
+    fileprivate func dragged(_ id: UUID) -> Set<UUID> {
         selection.contains(id) ? selection : [id]
-    }
-
-    private func highlight(_ row: String, _ on: Bool) {
-        if on { dropRow = row } else if dropRow == row { dropRow = nil }
     }
 
     private func dropEntries(_ payloads: [String], into playlist: UUID) -> Bool {
@@ -401,7 +489,7 @@ struct PlaylistView: View {
         .padding(12)
     }
 
-    private var entries: [PlaylistStore.Entry] {
+    fileprivate var entries: [PlaylistStore.Entry] {
         let all = showsAll ? index.entries(allFilter) : showsActive ? store.active.items : []
         let words = search.split(separator: " ").map(String.init)
         guard !words.isEmpty else { return all }
@@ -417,34 +505,89 @@ struct PlaylistView: View {
         case .list, .details:
             VStack(spacing: 0) {
                 if viewMode == .details { detailsHeader }
-                List(selection: $selection) {
-                    ForEach(entries) { entry in
-                        Group {
-                            if viewMode == .details { detailsRow(entry) } else { row(entry) }
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(entries) { entry in
+                            itemRow(entry)
                         }
-                        .itemProvider { NSItemProvider(object: Drag.entries(dragged(entry.id)) as NSString) }
-                        .tag(entry.id)
                     }
-                    .onMove(perform: showsAll || !search.isEmpty ? nil : { store.move(from: $0, to: $1) })
+                    .overlay(alignment: .topLeading) {
+                        GhostView(ghost: ghost) { AnyView(itemRowContent($0).background(.background, in: RoundedRectangle(cornerRadius: 5))) }
+                    }
+                    .coordinateSpace(.named(Self.itemSpace))
+                    .onDrop(of: [.plainText, .utf8PlainText, .text], delegate: ItemReorder(view: self, grid: false))
+                    .padding(.vertical, 4)
                 }
-                .task(id: showsAll ? allFilter.rawValue : nil) {
-                    if showsAll { await index.fetchMissingTitles(entries) }  // YouTube titles found on disk only
+                .contentShape(Rectangle())
+                .onTapGesture { selection = [] }  // a click on the empty space clears the selection
+                .contextMenu { entryMenu(selection) }
+                .focusable()
+                .focusEffectDisabled()
+                .onKeyPress(keys: [.upArrow, .downArrow, .return]) { press in
+                    keyPressed(press.key) ? .handled : .ignored
                 }
-                .contextMenu(forSelectionType: UUID.self) { ids in
-                    entryMenu(ids)
-                } primaryAction: { ids in
-                    // Double-click / Return: open it and get back to studying.
-                    if open(ids) { dismissWindow(id: Self.windowID) }
-                }
+            }
+            .task(id: showsAll ? allFilter.rawValue : nil) {
+                if showsAll { await index.fetchMissingTitles(entries) }  // YouTube titles found on disk only
             }
         case .thumbnails:
             thumbnailGrid
         }
     }
 
+    private func itemRow(_ entry: PlaylistStore.Entry) -> some View {
+        itemRowContent(entry).modifier(ItemInteractions(view: self, entry: entry))
+    }
+
+    fileprivate func itemRowContent(_ entry: PlaylistStore.Entry) -> some View {
+        Group {
+            if viewMode == .details { detailsRow(entry) } else { row(entry) }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selection.contains(entry.id) ? Color.accentColor.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .padding(.horizontal, 8)
+    }
+
+    /// ↑↓ move the selection, Return opens the item.
+    private func keyPressed(_ key: KeyEquivalent) -> Bool {
+        if key == .return {
+            if open(selection) { dismissWindow(id: Self.windowID) }
+            return true
+        }
+        let list = entries
+        guard !list.isEmpty else { return false }
+        let current = list.lastIndex { selection.contains($0.id) }
+        let next = key == .upArrow ? max((current ?? list.count) - 1, 0) : min((current ?? -1) + 1, list.count - 1)
+        selection = [list[next].id]
+        selectionAnchor = list[next].id
+        return true
+    }
+
+    /// A click on an item: alone, ⌘ adds or takes it away, ⇧ takes the run from the last one clicked.
+    fileprivate func click(_ entry: PlaylistStore.Entry) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.command) {
+            if selection.contains(entry.id) { selection.remove(entry.id) } else { selection.insert(entry.id) }
+            selectionAnchor = entry.id
+        } else if flags.contains(.shift), let anchor = selectionAnchor,
+                  let a = entries.firstIndex(where: { $0.id == anchor }), let b = entries.firstIndex(where: { $0.id == entry.id }) {
+            selection = Set(entries[min(a, b)...max(a, b)].map(\.id))
+        } else {
+            selection = [entry.id]
+            selectionAnchor = entry.id
+        }
+    }
+
+    fileprivate func doubleClick(_ entry: PlaylistStore.Entry) {
+        selection = [entry.id]
+        if open([entry.id]) { dismissWindow(id: Self.windowID) }
+    }
+
     /// The items' context menu (all view modes).
     @ViewBuilder
-    private func entryMenu(_ ids: Set<UUID>) -> some View {
+    fileprivate func entryMenu(_ ids: Set<UUID>) -> some View {
         if showsAll { allEntryMenu(ids) } else { listEntryMenu(ids) }
     }
 
@@ -595,6 +738,11 @@ struct PlaylistView: View {
                     thumbnailCell(entry)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                GhostView(ghost: ghost) { AnyView(thumbnailContent($0).background(.background, in: RoundedRectangle(cornerRadius: 8))) }
+            }
+            .coordinateSpace(.named(Self.itemSpace))
+            .onDrop(of: [.plainText, .utf8PlainText, .text], delegate: ItemReorder(view: self, grid: true))
             .padding(8)
         }
         .contentShape(Rectangle())
@@ -603,6 +751,10 @@ struct PlaylistView: View {
     }
 
     private func thumbnailCell(_ entry: PlaylistStore.Entry) -> some View {
+        thumbnailContent(entry).help(entry.title).modifier(ItemInteractions(view: self, entry: entry))
+    }
+
+    fileprivate func thumbnailContent(_ entry: PlaylistStore.Entry) -> some View {
         let source = entry.mediaSource
         let current = source != nil && source == model.source
         let selected = selection.contains(entry.id)
@@ -634,20 +786,6 @@ struct PlaylistView: View {
         .padding(6)
         .background(selected ? Color.accentColor.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 8))
         .opacity(source?.isMissing == true ? 0.4 : 1)
-        .contentShape(Rectangle())
-        .contextMenu { entryMenu(dragged(entry.id)) }
-        .help(entry.title)
-        .gesture(TapGesture(count: 2).onEnded {
-            selection = [entry.id]
-            if open([entry.id]) { dismissWindow(id: Self.windowID) }
-        }.exclusively(before: TapGesture().onEnded {
-            if NSEvent.modifierFlags.contains(.command) {
-                if selected { selection.remove(entry.id) } else { selection.insert(entry.id) }
-            } else {
-                selection = [entry.id]
-            }
-        }))
-        .onDrag { NSItemProvider(object: Drag.entries(dragged(entry.id)) as NSString) }
     }
 
     private func row(_ entry: PlaylistStore.Entry) -> some View {
@@ -787,6 +925,7 @@ struct PlaylistView: View {
         alert.addButton(withTitle: tr("취소", "Cancel"))
         alert.buttons[0].hasDestructiveAction = true
         if alert.runModal() == .alertFirstButtonReturn {
+            keepsCategory = id == store.activeID  // the last list of the category: the category stays on show, empty
             store.delete(id)
             selection = []
         }
@@ -850,9 +989,350 @@ struct PlaylistCommands: View {
     }
 }
 
+/// A drag in the left or middle column: rows' frames, the reorder under way, the dragged row drawn under the
+/// pointer (`ColumnGhostView` only reads where), and the row an item or playlist would be dropped on.
+@Observable final class ColumnDrag {
+    var ghostKey: String?
+    var origin: CGPoint?
+    var size: CGSize = .zero
+    /// The dragged row is hidden in the column (its ghost stands for it).
+    var reordering = false
+    var hover: String?
+    @ObservationIgnored var frames: [String: CGRect] = [:]
+    @ObservationIgnored var startFrames: [String: CGRect]?
+    @ObservationIgnored var startOrder: [String]?
+    @ObservationIgnored var grab: CGSize?
+    @ObservationIgnored var heard = Date.distantPast
+    @ObservationIgnored var key: String?
+}
+
+private struct ColumnGhostView: View {
+    let state: ColumnDrag
+    let content: (String) -> AnyView
+
+    var body: some View {
+        if let key = state.ghostKey, let origin = state.origin {
+            content(key)
+                .frame(width: state.size.width, height: state.size.height)
+                .background(.background, in: RoundedRectangle(cornerRadius: 5))
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                .offset(x: origin.x, y: origin.y)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// A row that can be dragged (an empty system picture: the column draws it), whose frame the column keeps.
+private struct ColumnDragSource: ViewModifier {
+    let state: ColumnDrag
+    let key: String
+    let space: String
+    let kind: Drag.Kind
+
+    func body(content: Content) -> some View {
+        content
+            .onDrag {
+                Drag.begin(kind)
+                state.key = key
+                state.startFrames = nil
+                state.startOrder = nil
+                state.grab = nil
+                let payload: String = switch kind {
+                case .playlist(let id): Drag.playlist(id)
+                case .category(let name): "cutrepeater-category:" + name
+                default: ""
+                }
+                return NSItemProvider(object: payload as NSString)
+            } preview: {
+                Color.clear.frame(width: 1, height: 1)
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(space)) } action: { state.frames[key] = $0 }
+            .opacity(state.reordering && state.key == key ? 0 : 1)
+    }
+}
+
+/// The drop target of the left or middle column. Rows of its own kind are reordered as on the phone: the list
+/// takes the new order while the pointer moves (the others make room), counting the others above the pointer
+/// where they stood when the drag began. Other things (`accepts`) are dropped on the row under the pointer.
+private struct ColumnDrop: DropDelegate {
+    let state: ColumnDrag
+    let space: String
+    let reorders: (Drag.Kind) -> Bool
+    let keys: () -> [String]
+    let apply: ([String]) -> Void
+    let accepts: (Drag.Kind) -> Bool
+    let hovered: (String?) -> Void
+    let dropped: (String) -> Bool
+
+    private var reordering: Bool { reorders(Drag.kind) && state.key.map { keys().contains($0) } == true }
+
+    func validateDrop(info: DropInfo) -> Bool { reordering || accepts(Drag.kind) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let p = info.location
+        state.heard = Date()
+        if reordering, let key = state.key {
+            if state.startFrames == nil {
+                state.startFrames = state.frames
+                state.startOrder = keys()
+                if let f = state.frames[key] { state.grab = CGSize(width: p.x - f.minX, height: p.y - f.minY) }
+                state.ghostKey = key
+                state.reordering = true
+            }
+            let frames = state.startFrames ?? [:]
+            if let grab = state.grab, let f = frames[key] {
+                state.size = f.size
+                state.origin = CGPoint(x: p.x - grab.width, y: p.y - grab.height)
+            }
+            let others = (state.startOrder ?? []).filter { $0 != key }
+            let index = others.filter { frames[$0].map { $0.midY < p.y } ?? false }.count
+            var order = others
+            order.insert(key, at: min(index, order.count))
+            if order != keys() { withAnimation(.snappy(duration: 0.22)) { apply(order) } }
+            return DropProposal(operation: .move)
+        }
+        guard accepts(Drag.kind) else { return DropProposal(operation: .forbidden) }
+        let row = keys().first { state.frames[$0]?.contains(p) == true }
+        if state.hover != row {
+            state.hover = row
+            hovered(row)
+        }
+        return DropProposal(operation: row == nil ? .forbidden : .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        state.origin = nil
+        if state.hover != nil {
+            state.hover = nil
+            hovered(nil)
+        }
+        let state = state
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard Date().timeIntervalSince(state.heard) > 0.24 else { return }
+            state.reordering = false
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        if reordering, let key = state.key {
+            // The ghost moves into the row's new place, then the row itself shows there.
+            let state = state
+            if let target = state.frames[key], state.origin != nil {
+                withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                    state.origin = target.origin
+                } completion: {
+                    var still = Transaction()
+                    still.disablesAnimations = true
+                    withTransaction(still) {
+                        state.reordering = false
+                        state.ghostKey = nil
+                        state.origin = nil
+                    }
+                }
+            } else {
+                state.reordering = false
+                state.ghostKey = nil
+                state.origin = nil
+            }
+            return true
+        }
+        let row = state.hover
+        state.hover = nil
+        hovered(nil)
+        guard let row else { return false }
+        return dropped(row)
+    }
+}
+
+/// The dragged item drawn under the pointer. Only `GhostView` reads it, so the window is not redrawn as it moves.
+@Observable final class DragGhost {
+    var entry: PlaylistStore.Entry?
+    var origin: CGPoint?
+    var size: CGSize = .zero
+}
+
+private struct GhostView: View {
+    let ghost: DragGhost
+    let content: (PlaylistStore.Entry) -> AnyView
+
+    var body: some View {
+        if let entry = ghost.entry, let origin = ghost.origin {
+            content(entry)
+                .frame(width: ghost.size.width, height: ghost.size.height)
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                .offset(x: origin.x, y: origin.y)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// Item frames, updated without redrawing the window.
+final class FrameBox {
+    var frames: [UUID: CGRect] = [:]
+}
+
+/// Clicks, double-clicks, the context menu, and dragging (to a playlist, or to a new place) of an item, in every view mode.
+private struct ItemInteractions: ViewModifier {
+    let view: PlaylistView
+    let entry: PlaylistStore.Entry
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .contextMenu { view.entryMenu(view.dragged(entry.id)) }
+            .gesture(TapGesture(count: 2).onEnded { view.doubleClick(entry) }
+                .exclusively(before: TapGesture().onEnded { view.click(entry) }))
+            .onDrag {
+                let ids = view.dragged(entry.id)
+                Drag.begin(ids, primary: entry.id)
+                return NSItemProvider(object: Drag.entries(ids) as NSString)
+            } preview: {
+                // Nothing: over the items the dragged one is drawn here (`GhostView`), and a drop then shows only it
+                // moving into place, not the system's picture as well.
+                Color.clear.frame(width: 1, height: 1)
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PlaylistView.itemSpace)) } action: { frame in
+                view.itemFrames.frames[entry.id] = frame
+            }
+            // The one under the pointer is the ghost; others dragged with it are dimmed.
+            .opacity(view.reordering && Drag.current.contains(entry.id) ? (entry.id == Drag.primary ? 0 : 0.35) : 1)
+    }
+}
+
+/// Reorders the playlist shown (not All Items, not while searching) as on the phone: while the pointer moves, the
+/// list itself takes the new order, so the others make room; a drop leaves it there. The place is the number of
+/// the others before the pointer where they stood when the drag began (in a grid: rows above it, and those to its
+/// left in its row) — counting where they are now would swing back and forth as they move.
+private struct ItemReorder: DropDelegate {
+    let view: PlaylistView
+    let grid: Bool
+
+    private var canReorder: Bool {
+        !view.showsAll && view.showsActive && view.search.isEmpty && !Drag.current.isEmpty
+            && view.store.active.items.contains { Drag.current.contains($0.id) }
+    }
+
+    func validateDrop(info: DropInfo) -> Bool { canReorder }
+
+    func dropEntered(info: DropInfo) {
+        Drag.log.notice("reorder: entered, can \(canReorder), dragging \(Drag.current.count)")
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard canReorder else { return DropProposal(operation: .forbidden) }
+        Drag.heard = Date()
+        if Drag.frames == nil {
+            Drag.frames = view.itemFrames.frames
+            Drag.order = view.store.active.items.map(\.id)
+            view.reordering = true
+            // Where in the item the pointer holds it (the drag image keeps that), for the drop.
+            if let id = Drag.primary, let f = Drag.frames?[id] {
+                Drag.grab = CGSize(width: info.location.x - f.minX, height: info.location.y - f.minY)
+            }
+        }
+        let frames = Drag.frames ?? [:]
+        let p = info.location
+        let others = (Drag.order ?? []).filter { !Drag.current.contains($0) }
+        let index = others.filter { id in
+            guard let f = frames[id] else { return false }
+            return grid ? f.maxY < p.y || (f.minY <= p.y && p.y <= f.maxY && f.midX < p.x) : f.midY < p.y
+        }.count
+        if let id = Drag.primary, let grab = Drag.grab, let f = frames[id] {
+            if view.ghost.entry?.id != id { view.ghost.entry = view.store.active.items.first { $0.id == id } }
+            view.ghost.size = f.size
+            view.ghost.origin = CGPoint(x: p.x - grab.width, y: p.y - grab.height)
+        }
+        let moving = (Drag.order ?? []).filter { Drag.current.contains($0) }
+        var order = others
+        order.insert(contentsOf: moving, at: min(index, order.count))
+        if order != view.store.active.items.map(\.id) {
+            Drag.log.notice("reorder: to \(index) at \(p.x), \(p.y)")
+            withAnimation(.snappy(duration: 0.22)) { view.store.setActiveOrder(order) }
+        }
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        view.ghost.origin = nil  // the pointer is elsewhere (on a playlist, perhaps)
+        // A moment outside (as the items move) does not end it.
+        let reordering = view.$reordering
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard Date().timeIntervalSince(Drag.heard) > 0.24 else { return }
+            reordering.wrappedValue = false
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        Drag.log.notice("reorder: dropped")
+        // The ghost under the pointer moves into the dragged item's new place, then the item itself shows there.
+        let ghost = view.ghost, reordering = view.$reordering
+        if let id = Drag.primary, let target = view.itemFrames.frames[id], ghost.origin != nil {
+            withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                ghost.origin = target.origin
+            } completion: {
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) {
+                    reordering.wrappedValue = false
+                    ghost.entry = nil
+                    ghost.origin = nil
+                }
+            }
+        } else {
+            ghost.entry = nil
+            ghost.origin = nil
+            reordering.wrappedValue = false
+        }
+        Drag.end()
+        return true  // the list already has its new order
+    }
+}
+
 /// Drag payloads inside the playlist window, as text: "cutrepeater-entries:<id>,<id>" /
 /// "cutrepeater-playlist:<id>". Anything else (text dropped from outside) is ignored.
 private enum Drag {
+    /// The entries being dragged now (a drop target must know them while hovering).
+    @MainActor static var current = Set<UUID>()
+    /// When a drop target last heard of the drag.
+    @MainActor static var heard = Date.distantPast
+    /// The items' frames and order when the reorder began.
+    @MainActor static var frames: [UUID: CGRect]?
+    @MainActor static var order: [UUID]?
+    /// The item the drag began on (its picture is the one the pointer carries), and where the pointer holds it.
+    @MainActor static var primary: UUID?
+    @MainActor static var grab: CGSize?
+    static let log = Logger(subsystem: "local.cutrepeater", category: "playlist")
+
+    enum Kind: Equatable { case none, entries, playlist(UUID), category(String) }
+    /// What is being dragged now.
+    @MainActor static var kind = Kind.none
+
+    @MainActor static func begin(_ kind: Kind) {
+        self.kind = kind
+        current = []
+        primary = nil
+        grab = nil
+        frames = nil
+        order = nil
+    }
+
+    @MainActor static func begin(_ ids: Set<UUID>, primary: UUID? = nil) {
+        kind = .entries
+        current = ids
+        self.primary = primary
+        grab = nil
+        frames = nil
+        order = nil
+        log.notice("reorder: drag began with \(ids.count)")
+    }
+
+    @MainActor static func end() {
+        frames = nil
+        order = nil
+    }
+
     static func entries(_ ids: Set<UUID>) -> String {
         "cutrepeater-entries:" + ids.map(\.uuidString).joined(separator: ",")
     }
@@ -869,18 +1349,6 @@ private enum Drag {
         return UUID(uuidString: String(payload.dropFirst("cutrepeater-playlist:".count)))
     }
 }
-
-/// A drop target row lights up while something is dragged over it.
-private struct DropHighlight: ViewModifier {
-    let on: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, 4)
-            .background(on ? Color.accentColor.opacity(0.35) : .clear, in: RoundedRectangle(cornerRadius: 5))
-    }
-}
-
 
 extension MediaSource {
     /// Where it comes from, for the playlist's details.
