@@ -1,6 +1,7 @@
 import AVFoundation
 import MediaPlayer
 import Observation
+import UIKit
 
 /// One item from the Mac, played with the Mac's playback engine (`PlaybackController`): the boundaries,
 /// subtitle words and marks from the item folder; the media from the folder (podcasts, files) or streamed
@@ -68,6 +69,8 @@ final class PhonePlayer {
         playback.onFailure = { [weak self] message in self?.playbackFailed(message) }
         playback.onPlay = { [weak self] in self?.selectedCut = nil }
         setUpRemoteCommands()
+        observeAudioSession()
+        watchPlayback()
     }
 
     // MARK: Opening
@@ -502,7 +505,88 @@ final class PhonePlayer {
     }
 
     private func reachedEnd() {
-        if !openNeighbour(1, start: .first) { updateNowPlaying() }
+        // Locked or in the background, nothing plays while the next item loads, and iOS would suspend the app
+        // before YouTube answers: ask for time until it plays.
+        let task = UIApplication.shared.beginBackgroundTask(withName: "next item")
+        guard openNeighbour(1, start: .first) else {
+            UIApplication.shared.endBackgroundTask(task)
+            updateNowPlaying()
+            return
+        }
+        Task {
+            let until = Date().addingTimeInterval(60)
+            while (loading != nil || !playback.isPlaying) && message == nil && Date() < until {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            UIApplication.shared.endBackgroundTask(task)
+        }
+    }
+
+    // MARK: Interruptions and stalls
+
+    @ObservationIgnored private var resumeAfterInterruption = false
+    @ObservationIgnored private var stalledSince: Date?
+
+    /// A call, Siri or another app's sound pauses playback; it carries on afterwards if iOS says so.
+    /// Headphones taken out pause it (iOS has already stopped the sound).
+    private func observeAudioSession() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt)
+                .map(AVAudioSession.InterruptionOptions.init) ?? []
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                switch type {
+                case .began:
+                    self.resumeAfterInterruption = self.playback.isPlaying || self.playback.player.rate != 0
+                    self.playback.pause()
+                case .ended:
+                    if self.resumeAfterInterruption && options.contains(.shouldResume) {
+                        try? AVAudioSession.sharedInstance().setActive(true)
+                        self.playback.play()
+                    }
+                    self.resumeAfterInterruption = false
+                default: break
+                }
+                self.updateNowPlaying()
+            }
+        }
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                .flatMap(AVAudioSession.RouteChangeReason.init)
+            MainActor.assumeIsolated {
+                guard let self, reason == .oldDeviceUnavailable else { return }
+                self.playback.pause()
+                self.updateNowPlaying()
+            }
+        }
+    }
+
+    /// A YouTube stream that stops sending (AVPlayer waiting with nothing coming for 10 s) is asked for again
+    /// and carries on from the same place, as an expired one is.
+    private func watchPlayback() {
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(2))
+                guard let self else { return }
+                let av = self.playback.player
+                guard self.playback.isPlaying, self.loading == nil, av.currentItem != nil,
+                      av.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                      av.reasonForWaitingToPlay != .noItemToPlay else {
+                    self.stalledSince = nil
+                    continue
+                }
+                let since = self.stalledSince ?? Date()
+                self.stalledSince = since
+                guard Date().timeIntervalSince(since) > 10, self.isYouTube else { continue }
+                self.stalledSince = nil
+                #if DEBUG
+                print("stream stalled at", self.playback.currentTime, "- asking YouTube again")
+                #endif
+                self.playbackFailed(tr("YouTube 스트림이 멈췄습니다.", "The YouTube stream stalled."))
+            }
+        }
     }
 
     // MARK: Saving

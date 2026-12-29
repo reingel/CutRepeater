@@ -459,12 +459,34 @@ struct VideoLayer: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PlayerUIView, context: Context) {
-        view.playerLayer.player = player
+        if UIApplication.shared.applicationState != .background { view.playerLayer.player = player }
     }
 
+    /// In the background iOS pauses a player that shows its picture in a layer, so the layer lets go of the
+    /// player there (the sound goes on, locked too) and takes it back on returning.
     final class PlayerUIView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        private var detached: AVPlayer?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
+            center.addObserver(self, selector: #selector(foreground), name: UIApplication.willEnterForegroundNotification, object: nil)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        @objc private func background() {
+            detached = playerLayer.player
+            playerLayer.player = nil
+        }
+
+        @objc private func foreground() {
+            if let detached { playerLayer.player = detached }
+            detached = nil
+        }
     }
 }
 
