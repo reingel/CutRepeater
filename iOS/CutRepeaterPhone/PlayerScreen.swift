@@ -23,6 +23,9 @@ struct PlayerScreen: View {
     /// Pulled down from the media: how far the screen follows the finger (nil = not a pull, e.g. a scrub).
     @State private var pull: CGFloat = 0
     @State private var mediaGesture = MediaGesture.undecided
+    /// Full screen, sideways (`LandscapePlayer`): turning the phone, unless rotation is locked.
+    @State private var landscape = false
+    @AppStorage("rotationLock") private var rotationLock = false
     enum MediaGesture: Equatable { case undecided, none, pull(CGFloat), page(CGFloat) }
 
     var body: some View {
@@ -47,6 +50,19 @@ struct PlayerScreen: View {
             }
         }
         .animation(.snappy, value: player.message)
+        .fullScreenCover(isPresented: $landscape) { LandscapePlayer(isPresented: $landscape) }
+        .onAppear {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            #if DEBUG
+            // -landscape YES: full screen sideways once loaded (the simulator cannot be turned from the command line).
+            if UserDefaults.standard.bool(forKey: "landscape") {
+                Task { try? await Task.sleep(for: .seconds(3)); enterLandscape() }
+            }
+            #endif
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            if !rotationLock, !landscape, UIDevice.current.orientation.isLandscape { enterLandscape() }
+        }
         #if DEBUG
         // -previewTV YES: the TV's screen over the top of the player, 16:9 (the simulator has no AirPlay).
         .overlay(alignment: .top) {
@@ -59,6 +75,13 @@ struct PlayerScreen: View {
         .tint(Theme.accent)
     }
 
+    /// Full screen without the cover's slide: the screen turning is the animation.
+    private func enterLandscape() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { landscape = true }
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
             IconButton(systemImage: "chevron.down", label: tr("닫기", "Close"), size: 40, bordered: true) { dismiss() }
@@ -68,12 +91,13 @@ struct PlayerScreen: View {
             }
             .frame(maxWidth: .infinity)
             AirPlayButton().frame(width: 36, height: 40)
-            IconButton(systemImage: "captions.bubble", label: tr("화면 자막", "Subtitle"), on: player.showSubtitles, size: 40) {
-                player.showSubtitles.toggle()
-            }
-            IconButton(systemImage: player.revealList ? "text.alignleft" : "text.redaction",
-                       label: tr("문장 목록 모두 보기", "Show whole list"), on: player.revealList, size: 40) {
-                player.revealList.toggle()
+            RotationLockButton(size: 40)
+            // The screen subtitle is a double tap on the pad; showing the whole list only matters with the list.
+            if page == 1 {
+                IconButton(systemImage: player.revealList ? "text.alignleft" : "text.redaction",
+                           label: tr("문장 목록 모두 보기", "Show whole list"), on: player.revealList, size: 40) {
+                    player.revealList.toggle()
+                }
             }
         }
         .padding(.horizontal, 12).padding(.bottom, 10)
@@ -173,7 +197,10 @@ struct PlayerScreen: View {
                 defer { mediaGesture = .undecided }
                 switch mediaGesture {
                 case .pull:
-                    if pull > 120 || velocity > 900 { dismiss() } else { withAnimation(.snappy) { pull = 0 } }
+                    // The way the finger is going when it lets go decides: moving up brings the screen back
+                    // wherever it is, a flick down closes it; held still, how far it was pulled.
+                    let closes = velocity < -150 ? false : velocity > 600 ? true : pull > 120
+                    if closes { dismiss() } else { withAnimation(.snappy) { pull = 0 } }
                 case .page(let from):
                     player.waveformSwiping = false
                     let dx = player.waveformPinching ? 0 : t.width - from
@@ -206,7 +233,7 @@ struct PlayerScreen: View {
         GeometryReader { geo in
             HStack(spacing: 0) {
                 GesturePad(twoFingerStart: twoFingerStart).frame(width: geo.size.width)
-                SentenceList().frame(width: geo.size.width)
+                SentenceList(twoFingerStart: twoFingerStart).frame(width: geo.size.width)
             }
             .offset(x: -CGFloat(page) * geo.size.width + drag)
             .animation(.snappy, value: page)
@@ -300,6 +327,11 @@ struct ProgressBar: View {
 /// The remote page's gestures over the whole area; what was done shows briefly in an accent ring.
 struct GesturePad: View {
     let twoFingerStart: Date
+    /// Landscape full screen: no hints, and a swipe down leaves it.
+    var compact = false
+    var onSwipeDown: (() -> Void)?
+    /// A gesture was done (its icon shows).
+    var onGesture: (() -> Void)?
     private var player: PhonePlayer { .shared }
     @State private var flash: String?
 
@@ -319,14 +351,10 @@ struct GesturePad: View {
             }
             .frame(width: 96, height: 96)
             .animation(.snappy(duration: 0.2), value: flash)
-            Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 10) {
-                GridRow { hint(tr("탭: 재생 / 정지", "Tap: play / pause")); hint(tr("두 번 탭: 자막", "Double tap: subtitle")) }
-                GridRow { hint(tr("← 쓸기: 다음 문장", "Swipe ←: next")); hint(tr("→ 쓸기: 이전 문장", "Swipe →: previous")) }
-                GridRow { hint(tr("↑ 쓸기: 다시", "Swipe ↑: again")); hint(tr("두 손가락 ←: 문장 목록", "Two fingers ←: sentences")) }
-            }
+            if !compact { hints }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.bottom, 96)
+        .padding(.bottom, compact ? 0 : 96)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 30).onEnded { value in
             // A two-finger swipe switches pages; it is not a sentence swipe too.
@@ -339,6 +367,8 @@ struct GesturePad: View {
             } else if dy < 0 {
                 player.replay()
                 show("gobackward")
+            } else if let onSwipeDown {
+                onSwipeDown()
             }
         })
         .onTapGesture(count: 2) {
@@ -351,12 +381,21 @@ struct GesturePad: View {
         }
     }
 
+    private var hints: some View {
+        Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 10) {
+            GridRow { hint(tr("탭: 재생 / 정지", "Tap: play / pause")); hint(tr("두 번 탭: 자막", "Double tap: subtitle")) }
+            GridRow { hint(tr("← 쓸기: 다음 문장", "Swipe ←: next")); hint(tr("→ 쓸기: 이전 문장", "Swipe →: previous")) }
+            GridRow { hint(tr("↑ 쓸기: 다시", "Swipe ↑: again")); hint(tr("두 손가락 ←: 문장 목록", "Two fingers ←: sentences")) }
+        }
+    }
+
     private func hint(_ text: String) -> some View {
         Text(text).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1).minimumScaleFactor(0.8)
     }
 
     private func show(_ symbol: String) {
         flash = symbol
+        onGesture?()
         Task {
             try? await Task.sleep(for: .milliseconds(700))
             if flash == symbol { flash = nil }
@@ -367,6 +406,9 @@ struct GesturePad: View {
 /// Every sentence, masked as in LangRepeater unless the whole list is shown; the current one in the middle.
 /// Swipe right on a row to bookmark it, left to mark it X.
 struct SentenceList: View {
+    /// When a two-finger swipe last started: the rows' own swipe actions (UIKit) take two fingers too, so a
+    /// page swipe would bookmark or mark the row under it.
+    let twoFingerStart: Date
     private var player: PhonePlayer { .shared }
 
     var body: some View {
@@ -384,10 +426,10 @@ struct SentenceList: View {
                         .contentShape(Rectangle())
                         .onTapGesture { player.goToSegment(i) }
                         .swipeActions(edge: .leading) {
-                            Button { player.toggleBookmark(i) } label: { Image(systemName: "bookmark") }.tint(Theme.bookmark)
+                            Button { if !paging { player.toggleBookmark(i) } } label: { Image(systemName: "bookmark") }.tint(Theme.bookmark)
                         }
                         .swipeActions(edge: .trailing) {
-                            Button { player.toggleSkip(i) } label: { Image(systemName: "xmark") }.tint(.gray)
+                            Button { if !paging { player.toggleSkip(i) } } label: { Image(systemName: "xmark") }.tint(.gray)
                         }
                 }
                 Color.clear.frame(height: 90).listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -401,6 +443,8 @@ struct SentenceList: View {
             .onAppear { proxy.scrollTo(player.currentSegment, anchor: .center) }
         }
     }
+
+    private var paging: Bool { Date().timeIntervalSince(twoFingerStart) < 1.5 }
 
     private var texts: [String] {
         player.sentenceTexts.isEmpty ? Array(repeating: "", count: player.cuts.count + 1) : player.sentenceTexts
@@ -897,14 +941,44 @@ struct TwoFingerSwipe: UIGestureRecognizerRepresentable {
     func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
         let t = pan.translation(in: pan.view)
         switch pan.state {
-        case .began: action(.began, 0)
+        case .began:
+            context.coordinator.holdRowSwipes(in: pan.view?.window)
+            action(.began, 0)
         case .changed: action(.changed, abs(t.x) > abs(t.y) ? t.x : 0)
-        case .ended, .cancelled, .failed: action(.ended, abs(t.x) > abs(t.y) ? t.x : 0)
+        case .ended, .cancelled, .failed:
+            context.coordinator.releaseRowSwipes()
+            action(.ended, abs(t.x) > abs(t.y) ? t.x : 0)
         default: break
         }
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        /// A list's row swipe (bookmark, X) takes two fingers too: switched off while the page swipe goes on
+        /// (switching it off also cancels a swipe already begun, closing the row again).
+        private var held: [UIGestureRecognizer] = []
+
+        func holdRowSwipes(in root: UIView?) {
+            guard let root else { return }
+            var stack = [root]
+            while let view = stack.popLast() {
+                if view is UICollectionView || view is UITableView {
+                    for g in view.gestureRecognizers ?? [] where g.isEnabled && String(describing: type(of: g)).contains("Swipe") {
+                        g.isEnabled = false
+                        held.append(g)
+                    }
+                }
+                stack.append(contentsOf: view.subviews)
+            }
+            #if DEBUG
+            print("two-finger swipe: holding", held.map { String(describing: type(of: $0)) })
+            #endif
+        }
+
+        func releaseRowSwipes() {
+            for g in held { g.isEnabled = true }
+            held = []
+        }
     }
 }

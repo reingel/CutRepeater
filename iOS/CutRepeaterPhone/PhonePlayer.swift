@@ -73,18 +73,8 @@ final class PhonePlayer {
         setUpRemoteCommands()
         observeAudioSession()
         watchPlayback()
-        // The AirPlay button sends the stream itself to the TV: picture only, no subtitle or waveform.
-        externalObservation = playback.player.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self] player, _ in
-            let active = player.isExternalPlaybackActive
-            Task { @MainActor in
-                guard let self, active, !self.tvConnected else { return }
-                self.message = tr("AirPlay는 영상만 TV로 보냅니다. 자막과 파형까지 보려면 제어 센터의 '화면 미러링'으로 TV를 고르세요.",
-                                  "AirPlay sends only the picture to the TV. For the subtitle and waveform too, choose the TV in Control Center → Screen Mirroring.")
-            }
-        }
     }
 
-    @ObservationIgnored private var externalObservation: NSKeyValueObservation?
 
     // MARK: Opening
 
@@ -181,7 +171,8 @@ final class PhonePlayer {
         envelopeMissing = false
         words = []
         sentenceTexts = []
-        sidecar = Sidecar(cuts: [], params: SplitParams(), repeatMode: playback.repeatMode, edited: false, position: nil,
+        playback.repeatMode = false  // a new item starts in continuous mode (a playlist neighbour keeps the mode in use)
+        sidecar = Sidecar(cuts: [], params: SplitParams(), repeatMode: false, edited: false, position: nil,
                           skipped: nil, bookmarked: nil, subtitleSource: nil)
         onDisk = nil
         skipped = [false]

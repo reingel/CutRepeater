@@ -41,6 +41,7 @@
 		31220F1D4E2ED5AA47D89150 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		411C9FCEA958012C7AA3F7CB /* PhoneFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneFormat.swift; sourceTree = "<group>"; };
 		42BC325C742002443FE07D6B /* AudioOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutput.swift; sourceTree = "<group>"; };
+		47C86C39956034DFBC6103EE /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		4DA5188B8A785EEB00D2FB9A /* ProgressiveDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressiveDownload.swift; sourceTree = "<group>"; };
 		53D4C7D097DA0D0F31333C4D /* PlaylistStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistStore.swift; sourceTree = "<group>"; };
 		619AE76AA2B29E90E7177DFB /* MediaSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaSource.swift; sourceTree = "<group>"; };
@@ -114,6 +115,7 @@
 			children = (
 				C3F0A0AFE61F51B08CE1C2C7 /* Assets.xcassets */,
 				ECE8A008A8916B51A4BE09DC /* CutRepeaterPhoneApp.swift */,
+				47C86C39956034DFBC6103EE /* Info.plist */,
 				650107A371849673D957F957 /* LibraryStore.swift */,
 				D15007273FE4B846E8747C8C /* LibraryView.swift */,
 				6D5F68FF79A48EA4E862D21D /* PhonePlayer.swift */,
@@ -239,12 +241,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 39P4LSK223;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CutRepeaterPhone/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = CutRepeater;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_UIBackgroundModes = audio;
-				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -320,12 +321,11 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 39P4LSK223;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CutRepeaterPhone/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = CutRepeater;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_UIBackgroundModes = audio;
-				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

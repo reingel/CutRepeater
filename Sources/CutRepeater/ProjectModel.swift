@@ -483,6 +483,7 @@ final class ProjectModel {
     private func finishOpening(saved: Sidecar?) {
         if let source { PlaylistStore.shared.updateDuration(source, duration: duration) }  // for the playlist's details
         if saved == nil {
+            repeatMode = false  // a new item starts in continuous mode (a playlist neighbour keeps the mode in use, below)
             split()
         } else {
             let resumed = playback.currentTime > 0 ? tr(" \(formatTime(playback.currentTime))부터 이어서 봅니다.", " Continuing from \(formatTime(playback.currentTime)).") : ""
