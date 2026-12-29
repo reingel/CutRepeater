@@ -16,6 +16,17 @@ enum YouTubeResolver {
     /// The natively playable stream with sound and picture; failing that, separate H.264 video and AAC audio
     /// put together in a composition; failing that, audio only.
     static func playerItem(videoID: String) async throws -> (item: AVPlayerItem, duration: Double?) {
+        // YouTube's own HLS first: every quality, AVPlayer takes what fits the screen (small on the phone; the TV
+        // picks its own over AirPlay, up to 1080p).
+        if let url = await hlsURL(videoID: videoID) {
+            let asset = AVURLAsset(url: url)
+            if let duration = try? await withTimeout(10, { try await asset.load(.duration).seconds }), duration > 0 {
+                #if DEBUG
+                print("HLS stream for", videoID, duration)
+                #endif
+                return (AVPlayerItem(asset: asset), duration)
+            }
+        }
         let streams = try await YouTube(videoID: videoID).streams
         let playable = streams.filter(\.isNativelyPlayable)
         let muxed = playable.filterVideoAndAudio().highestResolutionStream()
@@ -43,6 +54,66 @@ enum YouTubeResolver {
             return (AVPlayerItem(asset: asset), try? await asset.load(.duration).seconds)
         }
         throw Failure.noStream
+    }
+
+    /// The HLS master playlist, from the player API as the visionOS client (as yt-dlp does: no signature to
+    /// work out). Only the video ID is sent, with an anonymous visitor ID from YouTube itself.
+    static func hlsURL(videoID: String) async -> URL? {
+        // YouTube now and then turns a visitor away: once more with a new one.
+        for _ in 0..<2 {
+            if let url = await hlsAttempt(videoID: videoID) { return url }
+        }
+        return nil
+    }
+
+    private static func hlsAttempt(videoID: String) async -> URL? {
+        let agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+        guard let visitor = await visitorData(agent: agent) else { return nil }
+        var request = URLRequest(url: URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(agent, forHTTPHeaderField: "User-Agent")
+        request.setValue("101", forHTTPHeaderField: "X-Youtube-Client-Name")
+        request.setValue("1.02", forHTTPHeaderField: "X-Youtube-Client-Version")
+        request.setValue(visitor, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        let client: [String: Any] = [
+            "clientName": "VISIONOS", "clientVersion": "1.02", "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
+            "userAgent": agent, "osName": "visionOS", "osVersion": "26.5.23O471", "hl": "en", "visitorData": visitor,
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["videoId": videoID, "context": ["client": client]])
+        request.timeoutInterval = 10
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let streaming = json["streamingData"] as? [String: Any],
+              let hls = streaming["hlsManifestUrl"] as? String else {
+            #if DEBUG
+            let status = (try? JSONSerialization.jsonObject(with: (try? await URLSession.shared.data(for: request))?.0 ?? Data())) as? [String: Any]
+            print("no HLS for", videoID, (status?["playabilityStatus"] as? [String: Any])?["status"] ?? "?")
+            #endif
+            Self.visitor = nil  // perhaps stale: a new one next time
+            return nil
+        }
+        return URL(string: hls)
+    }
+
+    private static var visitor: String?
+
+    /// YouTube's anonymous visitor ID (`sw.js_data`), kept for the session.
+    private static func visitorData(agent: String) async -> String? {
+        if let visitor { return visitor }
+        var request = URLRequest(url: URL(string: "https://www.youtube.com/sw.js_data")!)
+        request.setValue(agent, forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 10
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              var text = String(data: data, encoding: .utf8),
+              let open = text.firstIndex(of: "[") else { return nil }
+        text = String(text[open...])
+        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any],
+              let a = json.first as? [Any], a.count > 2, let b = a[2] as? [Any], let c = b.first as? [Any],
+              let d = c.first as? [Any], d.count > 13, let id = d[13] as? String else { return nil }
+        visitor = id
+        return id
     }
 
     private static func composition(video: URL, audio: URL) async throws -> (AVPlayerItem, Double?) {
