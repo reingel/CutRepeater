@@ -15,6 +15,7 @@
 		3FDBBA828752A431F628CEF6 /* SidecarStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E32094B0281B907EBB3E462 /* SidecarStore.swift */; };
 		4FFCEE599F4E73B7C66C37ED /* PlayerScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A90E7217DF4D1D9C26DE8DF /* PlayerScreen.swift */; };
 		54D0D9083822EDA0BD4F2110 /* EnvelopeCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10CF6AF7B059E9A53137230 /* EnvelopeCache.swift */; };
+		5717B0C4D007D91E7EC122E2 /* TVScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F039FEBFF6C50C49961F7DA1 /* TVScreen.swift */; };
 		5FCFE2925CDB202A4852C681 /* MediaSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 619AE76AA2B29E90E7177DFB /* MediaSource.swift */; };
 		8B711BAEA29559CB42FCF908 /* AudioOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42BC325C742002443FE07D6B /* AudioOutput.swift */; };
 		99C88427C80D2F5C24E15AEC /* PhonePreparer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B721D96CA34B45E46A4C3EA7 /* PhonePreparer.swift */; };
@@ -55,6 +56,7 @@
 		E3D12B846CC29C5E0437D030 /* Envelope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Envelope.swift; sourceTree = "<group>"; };
 		E7665EA608521D45E9F66BDC /* SentenceSplitter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SentenceSplitter.swift; sourceTree = "<group>"; };
 		ECE8A008A8916B51A4BE09DC /* CutRepeaterPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CutRepeaterPhoneApp.swift; sourceTree = "<group>"; };
+		F039FEBFF6C50C49961F7DA1 /* TVScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVScreen.swift; sourceTree = "<group>"; };
 		F10CF6AF7B059E9A53137230 /* EnvelopeCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvelopeCache.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -119,6 +121,7 @@
 				9A90E7217DF4D1D9C26DE8DF /* PlayerScreen.swift */,
 				4DA5188B8A785EEB00D2FB9A /* ProgressiveDownload.swift */,
 				31220F1D4E2ED5AA47D89150 /* Theme.swift */,
+				F039FEBFF6C50C49961F7DA1 /* TVScreen.swift */,
 				305C6D9BA6D90105C48C7651 /* YouTubeResolver.swift */,
 			);
 			path = CutRepeaterPhone;
@@ -219,6 +222,7 @@
 				D87222721B9385E7EC20E607 /* SentenceSplitter.swift in Sources */,
 				3FDBBA828752A431F628CEF6 /* SidecarStore.swift in Sources */,
 				28D3BDB535A38BCC5D5245D6 /* Subtitles.swift in Sources */,
+				5717B0C4D007D91E7EC122E2 /* TVScreen.swift in Sources */,
 				C335A59D7E37CD7761E67CCF /* Theme.swift in Sources */,
 				12D94D0766B21FB4A8F3802E /* YouTubeResolver.swift in Sources */,
 			);

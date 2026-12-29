@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct CutRepeaterPhoneApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {

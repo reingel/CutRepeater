@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import SwiftUI
 
 /// The study screen, after TrajectoryView: the picture or waveform reaching the edges with the subtitle over it
@@ -46,6 +47,14 @@ struct PlayerScreen: View {
             }
         }
         .animation(.snappy, value: player.message)
+        #if DEBUG
+        // -previewTV YES: the TV's screen over the top of the player, 16:9 (the simulator has no AirPlay).
+        .overlay(alignment: .top) {
+            if UserDefaults.standard.bool(forKey: "previewTV") {
+                GeometryReader { geo in TVScreen().frame(width: geo.size.width, height: geo.size.width * 9 / 16) }
+            }
+        }
+        #endif
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
     }
@@ -58,6 +67,7 @@ struct PlayerScreen: View {
                 Text(subtitleLine).font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
             }
             .frame(maxWidth: .infinity)
+            AirPlayButton().frame(width: 36, height: 40)
             IconButton(systemImage: "captions.bubble", label: tr("화면 자막", "Subtitle"), on: player.showSubtitles, size: 40) {
                 player.showSubtitles.toggle()
             }
@@ -178,39 +188,7 @@ struct PlayerScreen: View {
         })
     }
 
-    /// The current sentence's subtitle; while a boundary is selected, the end of the sentence before it
-    /// and the start of the one after, on two lines.
-    @ViewBuilder private var subtitleBand: some View {
-        if let context = player.selectedCutContext {
-            // As on the Mac: the end of the sentence before the boundary over the start of the one after,
-            // with the boundary's colour between them, as wide as the longer line.
-            VStack(spacing: 10) {
-                Text(context.before.isEmpty ? "—" : context.before)
-                    .lineLimit(1).truncationMode(.head)
-                    .foregroundStyle(.white.opacity(0.75))
-                Text(context.after.isEmpty ? "—" : context.after)
-                    .lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(.white)
-            }
-            .overlay { Rectangle().fill(Color.orange).frame(height: 2) }
-            .font(.system(size: 15, weight: .semibold))
-            .shadow(color: .black, radius: 2)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 8))
-            .padding(.horizontal, 12).padding(.bottom, 12)
-        } else if player.showSubtitles, let text = player.currentSubtitle {
-            Text(text)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(.white)
-                .shadow(color: .black, radius: 2, y: 1)
-                .lineLimit(3)
-                .minimumScaleFactor(0.6)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.62)))
-                .padding(.horizontal, 12).padding(.bottom, 12)
-        }
-    }
+    private var subtitleBand: some View { SubtitleOverlay() }
 
     private var pageIndicator: some View {
         HStack(spacing: 6) {
@@ -497,6 +475,10 @@ struct VideoLayer: UIViewRepresentable {
 struct WaveformEditor: View {
     /// When a two-finger swipe last started: what one finger did just before it is undone.
     let twoFingerStart: Date
+    /// Drawing scale (the TV draws everything larger, crisp); padding above and below the bars (nil: room for
+    /// the edit bar and the subtitle, as on the phone).
+    var scale: CGFloat = 1
+    var insets: (top: CGFloat, bottom: CGFloat)?
     private var player: PhonePlayer { .shared }
     /// Seconds across the view (pinch), UserDefaults `waveformSpan`.
     @AppStorage("waveformSpan") private var span = 16.0
@@ -519,10 +501,14 @@ struct WaveformEditor: View {
             let _ = (player.envelope != nil, player.cuts, player.bookmarked, player.skipped, player.selectedCut,
                      player.playback.currentSegment, player.playback.currentTime, player.playback.duration)
             TimelineView(.animation(paused: !player.playback.isPlaying && jump == nil)) { timeline in
-                Canvas { context, size in draw(context, size, now: shownTime(timeline.date)) }
+                Canvas { context, size in
+                    var context = context
+                    context.scaleBy(x: scale, y: scale)
+                    draw(context, CGSize(width: size.width / scale, height: size.height / scale), now: shownTime(timeline.date))
+                }
             }
-            .padding(.top, 54)
-            .padding(.bottom, player.showSubtitles || player.selectedCut != nil ? 70 : 14)
+            .padding(.top, insets?.top ?? 54)
+            .padding(.bottom, insets?.bottom ?? (player.showSubtitles || player.selectedCut != nil ? 70 : 14))
             .overlay {
                 if player.envelopeMissing {
                     Text(tr("파형이 없습니다. 맥에서 이 항목을 연 뒤 동기화하세요.", "No waveform yet. Open this item on the Mac, then sync."))
@@ -732,6 +718,58 @@ struct WaveformEditor: View {
             p.move(to: CGPoint(x: px - 6, y: 0)); p.addLine(to: CGPoint(x: px + 6, y: 0)); p.addLine(to: CGPoint(x: px, y: 9)); p.closeSubpath()
         }, with: .color(.yellow))
     }
+}
+
+/// The current sentence's subtitle, as in a film; while a boundary is selected, the end of the sentence before it
+/// and the start of the one after, on two lines. Over the phone's media and on the TV (larger, `scale`).
+struct SubtitleOverlay: View {
+    var scale: CGFloat = 1
+    private var player: PhonePlayer { .shared }
+
+    var body: some View {
+        if let context = player.selectedCutContext {
+            // As on the Mac: the end of the sentence before the boundary over the start of the one after,
+            // with the boundary's colour between them, as wide as the longer line.
+            VStack(spacing: 10 * scale) {
+                Text(context.before.isEmpty ? "—" : context.before)
+                    .lineLimit(1).truncationMode(.head)
+                    .foregroundStyle(.white.opacity(0.75))
+                Text(context.after.isEmpty ? "—" : context.after)
+                    .lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(.white)
+            }
+            .overlay { Rectangle().fill(Color.orange).frame(height: 2 * scale) }
+            .font(.system(size: 15 * scale, weight: .semibold))
+            .shadow(color: .black, radius: 2 * scale)
+            .padding(.horizontal, 12 * scale).padding(.vertical, 6 * scale)
+            .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 8 * scale))
+            .padding(.horizontal, 12 * scale).padding(.bottom, 12 * scale)
+        } else if player.showSubtitles, let text = player.currentSubtitle {
+            Text(text)
+                .font(.system(size: 18 * scale, weight: .medium))
+                .foregroundStyle(.white)
+                .shadow(color: .black, radius: 2 * scale, y: 1 * scale)
+                .lineLimit(3)
+                .minimumScaleFactor(0.6)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12 * scale).padding(.vertical, 8 * scale)
+                .background(RoundedRectangle(cornerRadius: 8 * scale).fill(.black.opacity(0.62)))
+                .padding(.horizontal, 12 * scale).padding(.bottom, 12 * scale)
+        }
+    }
+}
+
+/// AirPlay: the picture (or the sound) to a TV or speaker, through the system's route menu.
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.prioritizesVideoDevices = true
+        view.tintColor = .white
+        view.activeTintColor = UIColor(Theme.accent)
+        return view
+    }
+
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }
 
 /// A small glass chip with a spinner: what the background preparation is doing.
