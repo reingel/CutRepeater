@@ -395,6 +395,25 @@ final class LibraryStore {
         record(PhoneFormat.ListChange(kind: .delete, playlist: playlistID, entry: entry))
     }
 
+    /// Moves an item into another playlist (dragged onto its card): out of the one it is in, into the end of the
+    /// other unless it is there already. The Mac does the same (`changes`: remove, then add).
+    func moveEntry(_ entryID: UUID, to target: UUID) {
+        guard var library, let from = library.playlists.firstIndex(where: { $0.items.contains { $0.id == entryID } }),
+              library.playlists[from].id != target, let to = library.playlists.firstIndex(where: { $0.id == target }),
+              let entry = library.playlists[from].items.first(where: { $0.id == entryID }) else {
+            print("library: move \(entryID) to \(target) refused")
+            return
+        }
+        let source = library.playlists[from].id
+        library.playlists[from].items.removeAll { $0.id == entryID }
+        let already = library.playlists[to].items.contains { $0.source == entry.source }
+        if !already { library.playlists[to].items.append(entry) }
+        self.library = library
+        record(PhoneFormat.ListChange(kind: .remove, playlist: source, entry: entry))
+        if !already { record(PhoneFormat.ListChange(kind: .add, playlist: target, entry: entry)) }
+        errorMessage = tr("'\(library.playlists[to].name)'(으)로 옮겼습니다.", "Moved to '\(library.playlists[to].name)'.")
+    }
+
     /// Removes an item from a playlist here and asks the Mac to do the same (`changes`).
     func remove(_ entryID: UUID, from playlistID: UUID) {
         guard var library, let l = library.playlists.firstIndex(where: { $0.id == playlistID }),

@@ -18,6 +18,8 @@ struct LibraryView: View {
     /// A chip, card or row being dragged to a new place: shown there while it is dragged (the others make room).
     @MainActor private static var reorderTested = false
     @State private var reorder: Reorder?
+    /// The playlist card an item is held over (dropping moves it there).
+    @State private var dropTarget: String?
     /// Where the chips, cards and rows are, each in its row or list (for the place under the finger).
     @State private var frames: [String: CGRect] = [:]
 
@@ -225,6 +227,13 @@ struct LibraryView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.accent.opacity(0.45)))
                             }
                         }
+                        .overlay {
+                            // An item held over it: let go to move it into this playlist.
+                            if dropTarget == list.id.uuidString {
+                                RoundedRectangle(cornerRadius: 12).fill(Theme.accent.opacity(0.18))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.accent, lineWidth: 2))
+                            }
+                        }
                         .glassPanel(cornerRadius: 12)
                     }
                     .buttonStyle(.plain)
@@ -240,7 +249,11 @@ struct LibraryView: View {
                 }
             }
             .reorderDrop(kind: "pl", axis: .horizontal, order: store.playlists(in: currentCategory).map(\.id.uuidString),
-                         frames: frames, reorder: $reorder) { id, index in
+                         frames: frames, reorder: $reorder, into: $dropTarget, takeItem: { entry, target in
+                             if let entry = UUID(uuidString: entry), let target = UUID(uuidString: target) {
+                                 withAnimation(.snappy(duration: 0.25)) { store.moveEntry(entry, to: target) }
+                             }
+                         }) { id, index in
                 if let id = UUID(uuidString: id) { store.movePlaylist(id, to: index) }
             }
         }
@@ -614,12 +627,16 @@ extension View {
 
     /// The whole row or list takes the drop (gaps and ends too): the others move aside as the finger goes, so the place
     /// is seen beside the finger, not under it. `move` gets the dragged one's ID and its new index.
+    /// `takeItem`: playlist cards also take an item dragged from the list below (the card under the finger is
+    /// `into`), which moves it into that playlist.
     func reorderDrop(kind: String, axis: Axis, order: [String], frames: [String: CGRect], reorder: Binding<Reorder?>,
+                     into: Binding<String?> = .constant(nil), takeItem: ((String, String) -> Void)? = nil,
                      move: @escaping (String, Int) -> Void) -> some View {
         self
             .coordinateSpace(.named(kind))
             .onDrop(of: [.plainText, .utf8PlainText, .text],
-                    delegate: ReorderDrop(kind: kind, axis: axis, order: order, frames: frames, reorder: reorder, move: move))
+                    delegate: ReorderDrop(kind: kind, axis: axis, order: order, frames: frames, reorder: reorder,
+                                          into: into, takeItem: takeItem, move: move))
     }
 }
 
@@ -629,7 +646,20 @@ private struct ReorderDrop: DropDelegate {
     let order: [String]
     let frames: [String: CGRect]
     @Binding var reorder: Reorder?
+    @Binding var into: String?
+    let takeItem: ((String, String) -> Void)?
     let move: (String, Int) -> Void
+
+    /// An item from the list below, held over these playlist cards.
+    @MainActor private var item: String? {
+        guard takeItem != nil, let d = reorderDragging, d.hasPrefix("item:") else { return nil }
+        return String(d.dropFirst("item:".count))
+    }
+
+    /// The card under the finger.
+    @MainActor private func card(_ info: DropInfo) -> String? {
+        order.first { frames[kind + ":" + $0]?.contains(info.location) == true }
+    }
 
     @MainActor private var dragged: String? {
         guard let d = reorderDragging, d.hasPrefix(kind + ":") else { return nil }
@@ -646,10 +676,18 @@ private struct ReorderDrop: DropDelegate {
         }.count
     }
 
-    @MainActor func validateDrop(info: DropInfo) -> Bool { dragged != nil }
+    @MainActor func validateDrop(info: DropInfo) -> Bool { dragged != nil || item != nil }
 
     @MainActor func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard let dragged else { return DropProposal(operation: .forbidden) }
+        if item != nil {
+            let card = card(info)
+            if into != card { withAnimation(.snappy(duration: 0.15)) { into = card } }
+            return DropProposal(operation: card == nil ? .forbidden : .move)
+        }
+        guard let dragged else {
+            print("drop: \(kind) forbidden, dragging \(reorderDragging ?? "nil")")
+            return DropProposal(operation: .forbidden)
+        }
         reorderHeard = Date()
         let new = Reorder(kind: kind, id: dragged, index: index(info, dragged))
         if reorder != new { withAnimation(.snappy(duration: 0.22)) { reorder = new } }
@@ -657,6 +695,7 @@ private struct ReorderDrop: DropDelegate {
     }
 
     @MainActor func dropExited(info: DropInfo) {
+        if into != nil { withAnimation(.snappy(duration: 0.15)) { into = nil } }
         let reorder = $reorder, kind = kind
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(200))
@@ -666,6 +705,15 @@ private struct ReorderDrop: DropDelegate {
     }
 
     @MainActor func performDrop(info: DropInfo) -> Bool {
+        if let item, let takeItem {
+            let card = card(info)
+            into = nil
+            reorderDragging = nil
+            print("drop: item \(item) onto card \(card ?? "none")")
+            guard let card else { return false }
+            takeItem(item, card)
+            return true
+        }
         guard let dragged else { return false }
         let index = reorder?.index ?? self.index(info, dragged)
         reorderDragging = nil
