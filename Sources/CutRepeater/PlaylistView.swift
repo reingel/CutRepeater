@@ -597,6 +597,7 @@ struct PlaylistView: View {
     private func allEntryMenu(_ ids: Set<UUID>) -> some View {
         let chosen = entries.filter { ids.contains($0.id) }
         Button(tr("열기", "Open")) { open(ids) }.disabled(ids.count != 1)
+        externalOpen(chosen)
         Menu(tr("재생 목록에 추가", "Add to Playlist")) {
             ForEach(store.languages, id: \.self) { category in
                 Menu(category) {
@@ -631,9 +632,19 @@ struct PlaylistView: View {
         .disabled(!chosen.contains { index.playlists(containing: $0.source).isEmpty })
     }
 
+    /// "Open in YouTube / Podcasts" for one online item.
+    @ViewBuilder
+    private func externalOpen(_ chosen: [PlaylistStore.Entry]) -> some View {
+        if chosen.count == 1, let source = MediaSource(string: chosen[0].source),
+           let url = source.externalURL, let title = source.externalTitle {
+            Button(title) { NSWorkspace.shared.open(url) }
+        }
+    }
+
     @ViewBuilder
     private func listEntryMenu(_ ids: Set<UUID>) -> some View {
         Button(tr("열기", "Open")) { open(ids) }.disabled(ids.count != 1)
+        externalOpen(entries.filter { ids.contains($0.id) })
         Button(tr("재생 목록에서 제거", "Remove from Playlist")) { remove(ids) }.disabled(ids.isEmpty)
         Button(tr("삭제…", "Delete…")) { confirmDeleteItems(ids) }.disabled(ids.isEmpty)
         Divider()

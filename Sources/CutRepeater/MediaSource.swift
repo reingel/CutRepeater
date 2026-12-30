@@ -80,6 +80,31 @@ enum MediaSource: Hashable, Sendable {
         return false
     }
 
+    /// Where the item lives online, opened in the YouTube or Podcasts app ("Open in YouTube / Podcasts").
+    /// On the Mac the `podcasts:` scheme goes straight to the Podcasts app (an https link opens a web page);
+    /// on the iPhone the https link is a universal link into the app.
+    var externalURL: URL? {
+        switch self {
+        case .file: return nil
+        case .youtube(let id): return Self.watchURL(id)
+        case .podcast(let show, let episode):
+            #if os(iOS)
+            return URL(string: "https://podcasts.apple.com/podcast/id\(show)?i=\(episode)")
+            #else
+            return URL(string: "podcasts://podcasts.apple.com/podcast/id\(show)?i=\(episode)")
+            #endif
+        }
+    }
+
+    /// "YouTube에서 열기" / "Podcasts에서 열기" for an online source.
+    var externalTitle: String? {
+        switch self {
+        case .file: nil
+        case .youtube: tr("YouTube에서 열기", "Open in YouTube")
+        case .podcast: tr("Podcasts에서 열기", "Open in Podcasts")
+        }
+    }
+
     static func watchURL(_ id: String) -> URL {
         URL(string: "https://www.youtube.com/watch?v=\(id)")!
     }

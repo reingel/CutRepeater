@@ -280,6 +280,13 @@ struct LibraryView: View {
                 .buttonStyle(.plain)
                 .reorderItem(kind: "item", id: entry.id.uuidString, dragging: reorder, frames: $frames)
                 .contextMenu {
+                    if let source = MediaSource(string: entry.source), let url = source.externalURL,
+                       let title = source.externalTitle {
+                        Button { UIApplication.shared.open(url) } label: {
+                            Label(title, systemImage: source.isPodcast ? "antenna.radiowaves.left.and.right" : "play.rectangle")
+                        }
+                        Divider()
+                    }
                     ForEach(PlaylistStore.StudyStatus.allCases) { status in
                         Button { store.setStatus(entry.id, to: status) } label: {
                             Label(status.title, systemImage: entry.studyStatus == status ? "checkmark" : status.systemImage)
