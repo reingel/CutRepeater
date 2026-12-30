@@ -367,6 +367,7 @@ final class ProjectModel {
 
             let saved = restore(SidecarStore.load(for: source), duration: video.duration)
             restoring = false
+            playEarly(saved: saved)
 
             busy = tr("자막 가져오는 중", "Getting subtitles")
             let needsWhisper = await loadYouTubeSubtitles(video, preferred: saved?.subtitleSource)
@@ -445,6 +446,7 @@ final class ProjectModel {
 
             let saved = restore(SidecarStore.load(for: source), duration: info.duration)
             restoring = false
+            playEarly(saved: saved)
             // Podcasts have no captions: an earlier Whisper transcript, or a new one in the background.
             let transcript = WhisperService.cached(MediaSource.podcastDir(episode))
             if let transcript {
@@ -466,6 +468,31 @@ final class ProjectModel {
         }
     }
 
+    /// A link opened for the first time (no sidecar yet) plays at once, in continuous mode, while its subtitles,
+    /// waveform and boundaries are made in the background, as on the phone. So does the next item of a playlist
+    /// played on into (from its start; one entered from its end waits for its sentences).
+    private func playEarly(saved: Sidecar?) {
+        guard Self.isNew(saved), let source else { return }
+        if let start = playWhenReady {
+            guard start == .first else { return }
+            playWhenReady = nil
+        }
+        repeatMode = false
+        Task { [weak self] in
+            while let self, self.source == source, !self.playback.isReady {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let self, self.source == source, !self.playback.isPlaying else { return }
+            self.playback.play()
+        }
+    }
+
+    /// Never split yet: no sidecar, or one saved while it played before its sentences were made.
+    private static func isNew(_ saved: Sidecar?) -> Bool {
+        guard let saved else { return true }
+        return saved.cuts.isEmpty && !saved.edited
+    }
+
     /// Applies a saved project (settings, cuts, X marks, position). Returns it.
     private func restore(_ saved: Sidecar?, duration: Double) -> Sidecar? {
         guard let saved else { return nil }
@@ -484,7 +511,7 @@ final class ProjectModel {
     /// After the waveform is ready: split a new file, or report what was restored.
     private func finishOpening(saved: Sidecar?) {
         if let source { PlaylistStore.shared.updateDuration(source, duration: duration) }  // for the playlist's details
-        if saved == nil {
+        if Self.isNew(saved) {
             repeatMode = false  // a new item starts in continuous mode (a playlist neighbour keeps the mode in use, below)
             split()
         } else {

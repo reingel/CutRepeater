@@ -31,10 +31,12 @@ struct ContentView: View {
                     TimelineView(model: model, zoom: model.zoom, visibleRows: timelineRows)
                         .background(FrameReporter { model.timelineFrame = $0 })
                         .padding(.horizontal, 8)
-                } else {
+                    statusBar
+                } else if model.info == nil {
                     Divider()
+                    statusBar  // opening: what it is doing
                 }
-                statusBar
+                // T hides the status bar (and its timeline zoom) with the timeline.
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { columnHeight = $0 }
         }
