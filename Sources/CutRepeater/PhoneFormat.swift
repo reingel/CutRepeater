@@ -98,6 +98,34 @@ enum PhoneFormat {
         var url: String
         var category: String
         var requested: Date
+        /// Set by the phone: the Mac confirms it in `applied`.
+        var id: UUID? = UUID()
+    }
+
+    /// What the phone changed and the Mac has not confirmed yet (`Library.applied`), in `phone.json`. Only the phone
+    /// writes it, and only the Mac writes `playlists.json`: when both wrote `playlists.json`, iCloud kept one of two
+    /// copies written at about the same time and the other side's changes were lost or stuck.
+    struct Outbox: Codable {
+        var version = 1
+        var modified: Date
+        var edits: [ListEdit]
+        var changes: [ListChange]
+        var statuses: [StatusSet]
+        var requests: [PlaylistRequest]
+    }
+
+    /// A study status set on the phone.
+    struct StatusSet: Codable, Equatable {
+        var id = UUID()
+        var entry: UUID
+        var status: PlaylistStore.StudyStatus?
+    }
+
+    /// An item the phone prepared itself (its folder written), shown as sent until the Mac lists it in `items`.
+    struct Prepared: Codable, Equatable {
+        var key: String
+        var title: String
+        var duration: Double
     }
 
     struct ListChange: Codable, Equatable {
@@ -113,6 +141,7 @@ enum PhoneFormat {
 
     static let itemsFolder = "Items"
     static let libraryFile = "playlists.json"
+    static let outboxFile = "phone.json"
 }
 
 extension PhoneFormat {

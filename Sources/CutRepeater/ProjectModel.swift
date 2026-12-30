@@ -94,6 +94,8 @@ final class ProjectModel {
     @ObservationIgnored var phoneWatch: Task<Void, Never>?
     /// `playlists.json`'s modification time at the last look.
     @ObservationIgnored var phoneLibrarySeen: Date?
+    /// `phone.json`'s modification time at the last look.
+    @ObservationIgnored var phoneOutboxSeen: Date?
     /// `PlaylistStore.revision` when `playlists.json` was last written for the phone.
     @ObservationIgnored var phoneListRevision = -1
     /// The "링크 열기" sheet for YouTube / Apple Podcasts links (⌘U, side panel button).

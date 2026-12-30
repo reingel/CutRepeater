@@ -19,12 +19,16 @@ final class LibraryStore {
     @ObservationIgnored private var fileDate: Date?
     @ObservationIgnored private var watch: Task<Void, Never>?
 
-    /// Edits and changes made here that the Mac has not confirmed yet (`Library.applied`), kept across launches:
-    /// when the Mac writes the file without them (it read an older copy before iCloud brought this one's), they are
-    /// applied here again and written back in for the Mac.
-    private struct Pending: Codable {
+    /// What was changed here and the Mac has not confirmed yet (`Library.applied`), kept across launches. It is
+    /// written to `phone.json` for the Mac (`writeOutbox`); `playlists.json` is the Mac's alone. Shown on top of
+    /// the Mac's file (`reconcile`) until confirmed.
+    private struct Pending: Codable, Equatable {
         var edits: [PhoneFormat.ListEdit] = []
         var changes: [PhoneFormat.ListChange] = []
+        var statuses: [PhoneFormat.StatusSet]? = []
+        var requests: [PhoneFormat.PlaylistRequest]? = []
+        /// Items prepared here, by link, until the Mac lists them (`items`).
+        var prepared: [String: PhoneFormat.Prepared]? = [:]
     }
     private static let pendingKey = "pendingForMac"
     @ObservationIgnored private var pending: Pending = {
@@ -35,7 +39,9 @@ final class LibraryStore {
         didSet {
             pending.edits = Array(pending.edits.suffix(200))
             pending.changes = Array(pending.changes.suffix(200))
+            pending.statuses = Array((pending.statuses ?? []).suffix(200))
             UserDefaults.standard.set(try? JSONEncoder().encode(pending), forKey: Self.pendingKey)
+            if pending != oldValue { writeOutbox() }
         }
     }
 
@@ -52,6 +58,7 @@ final class LibraryStore {
         }
         reload()
         startWatch()
+        if pending != Pending() { writeOutbox() }  // what the Mac has not confirmed, sent again
     }
 
     /// While the app runs: the Mac rewrites `playlists.json` within seconds of a playlist change there; every
@@ -94,6 +101,7 @@ final class LibraryStore {
                 fileDate = PhoneFormat.modificationDate(url)
                 let read = try Self.decoder.decode(PhoneFormat.Library.self, from: Data(contentsOf: url))
                 #if DEBUG
+                print("library: iCloud \(ICloud.describe(url))")
                 print("library: read \(read.languages), applied \(read.applied?.count ?? 0), edits \(read.edits?.count ?? 0), pending \(pending.edits.count)/\(pending.changes.count)")
                 #endif
                 library = reconcile(read)
@@ -147,9 +155,9 @@ final class LibraryStore {
                 library.playlists[l].items[e].status = status == .notStarted ? nil : status
             }
         }
-        library.modified = Date()
         self.library = library
-        write(library)
+        pending.statuses = (pending.statuses ?? []).filter { $0.entry != entryID }
+            + [PhoneFormat.StatusSet(entry: entryID, status: status == .notStarted ? nil : status)]
     }
 
     // MARK: Categories and playlists (sent to the Mac as `edits`)
@@ -157,11 +165,8 @@ final class LibraryStore {
     /// Applies an edit here and records it for the Mac. `apply` returns false when there is nothing to do.
     private func edit(_ edit: PhoneFormat.ListEdit, _ apply: (inout PhoneFormat.Library) -> Bool) {
         guard var library, apply(&library) else { return }
-        library.edits = (library.edits ?? []) + [edit]
-        pending.edits.append(edit)
-        library.modified = Date()
         self.library = library
-        write(library)
+        pending.edits.append(edit)
     }
 
     private static func clean(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -238,36 +243,54 @@ final class LibraryStore {
         }
     }
 
-    private func record(_ change: PhoneFormat.ListChange, in library: inout PhoneFormat.Library) {
-        library.changes = (library.changes ?? []) + [change]
+    private func record(_ change: PhoneFormat.ListChange) {
         pending.changes.append(change)
     }
 
     // MARK: Not yet confirmed by the Mac
 
-    /// The file as read, with what the Mac has not confirmed put back: confirmed ones are forgotten; ones the file
-    /// lacks (the Mac wrote it without them) are applied again and the file is written back with them.
+    /// The Mac's file as read, with what was changed here and the Mac has not confirmed yet shown on top (as the
+    /// Mac will apply it). What it confirmed (`applied`, or an item it now lists) is forgotten.
     private func reconcile(_ read: PhoneFormat.Library) -> PhoneFormat.Library {
         var library = read
-        let applied = Set(library.applied ?? [])
+        let applied = Set(read.applied ?? [])
         var left = pending
         left.edits.removeAll { applied.contains($0.id.uuidString) }
         left.changes.removeAll { $0.id.map { applied.contains($0.uuidString) } ?? true }
-        let inFile = Set((library.edits ?? []).map(\.id)), changesInFile = Set((library.changes ?? []).compactMap(\.id))
-        let lostEdits = left.edits.filter { !inFile.contains($0.id) }
-        let lostChanges = left.changes.filter { $0.id.map { !changesInFile.contains($0) } ?? false }
-        if left.edits.count != pending.edits.count || left.changes.count != pending.changes.count { pending = left }
-        guard !lostEdits.isEmpty || !lostChanges.isEmpty else { return library }
-        for edit in lostEdits { Self.apply(edit, to: &library) }
-        for change in lostChanges { Self.apply(change, to: &library) }
-        library.edits = (library.edits ?? []) + lostEdits
-        library.changes = (library.changes ?? []) + lostChanges
-        library.modified = Date()
+        left.statuses = (left.statuses ?? []).filter { !applied.contains($0.id.uuidString) }
+        left.requests = (left.requests ?? []).filter { $0.id.map { !applied.contains($0.uuidString) } ?? false }
+        left.prepared = (left.prepared ?? [:]).filter { read.items[$0.key] == nil }
+        if left != pending { pending = left }
+        for edit in left.edits { Self.apply(edit, to: &library) }
+        for change in left.changes { Self.apply(change, to: &library) }
+        for set in left.statuses ?? [] {
+            for l in library.playlists.indices {
+                for e in library.playlists[l].items.indices where library.playlists[l].items[e].id == set.entry {
+                    library.playlists[l].items[e].status = set.status
+                }
+            }
+        }
+        let requests = (left.requests ?? []).filter { r in !(read.requests ?? []).contains { $0.url == r.url && $0.category == r.category } }
+        if !requests.isEmpty { library.requests = (read.requests ?? []) + requests }
+        for (link, item) in left.prepared ?? [:] { Self.showPrepared(link, item, in: &library) }
         #if DEBUG
-        print("library: \(lostEdits.count) edits and \(lostChanges.count) changes the Mac missed, written again")
+        if left != Pending() {
+            print("library: not confirmed by the Mac yet: \(left.edits.count) edits, \(left.changes.count) changes, "
+                  + "\(left.statuses?.count ?? 0) statuses, \(left.requests?.count ?? 0) requests, \(left.prepared?.count ?? 0) prepared")
+        }
         #endif
-        write(library)
         return library
+    }
+
+    private static func showPrepared(_ link: String, _ item: PhoneFormat.Prepared, in library: inout PhoneFormat.Library) {
+        library.items[link] = item.key
+        guard let source = MediaSource(string: link) else { return }
+        for l in library.playlists.indices {
+            for e in library.playlists[l].items.indices where library.playlists[l].items[e].source == link {
+                if library.playlists[l].items[e].duration == nil { library.playlists[l].items[e].duration = item.duration }
+                if isPlaceholder(library.playlists[l].items[e].title, for: source) { library.playlists[l].items[e].title = item.title }
+            }
+        }
     }
 
     /// An edit made here, applied to a copy of the file the Mac wrote without it (as the Mac would).
@@ -368,10 +391,8 @@ final class LibraryStore {
         if let key = library.items.removeValue(forKey: entry.source), let folder {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(PhoneFormat.itemsFolder).appendingPathComponent(key))
         }
-        record(PhoneFormat.ListChange(kind: .delete, playlist: playlistID, entry: entry), in: &library)
-        library.modified = Date()
         self.library = library
-        write(library)
+        record(PhoneFormat.ListChange(kind: .delete, playlist: playlistID, entry: entry))
     }
 
     /// Removes an item from a playlist here and asks the Mac to do the same (`changes`).
@@ -379,10 +400,8 @@ final class LibraryStore {
         guard var library, let l = library.playlists.firstIndex(where: { $0.id == playlistID }),
               let entry = library.playlists[l].items.first(where: { $0.id == entryID }) else { return }
         library.playlists[l].items.removeAll { $0.id == entryID }
-        record(PhoneFormat.ListChange(kind: .remove, playlist: playlistID, entry: entry), in: &library)
-        library.modified = Date()
         self.library = library
-        write(library)
+        record(PhoneFormat.ListChange(kind: .remove, playlist: playlistID, entry: entry))
     }
 
     /// Adds YouTube / Apple Podcasts links to a playlist here and asks the Mac to add them too, and prepares them
@@ -394,13 +413,14 @@ final class LibraryStore {
         let lists = trimmed.filter { MediaSource.youtubePlaylistID(in: $0) != nil }
         if !lists.isEmpty, var library, let category = library.playlists.first(where: { $0.id == playlistID })?.language {
             var requests = library.requests ?? []
+            var new: [PhoneFormat.PlaylistRequest] = []
             for link in lists where !requests.contains(where: { $0.url == link && $0.category == category }) {
-                requests.append(PhoneFormat.PlaylistRequest(url: link, category: category, requested: Date()))
+                new.append(PhoneFormat.PlaylistRequest(url: link, category: category, requested: Date()))
             }
+            requests += new
             library.requests = requests
-            library.modified = Date()
             self.library = library
-            write(library)
+            pending.requests = (pending.requests ?? []) + new
             errorMessage = tr("YouTube 재생 목록은 맥에서 펼칩니다. 맥 앱이 실행되면 '\(category)'에 같은 이름의 재생 목록으로 추가됩니다.",
                               "YouTube playlists are expanded on the Mac: when the Mac app runs, it adds a playlist of that name to '\(category)'.")
         }
@@ -419,10 +439,8 @@ final class LibraryStore {
                   !library.playlists[l].items.contains(where: { $0.source == source.persistString }) else { continue }
             let entry = PlaylistStore.Entry(source: source.persistString, title: title)
             library.playlists[l].items.append(entry)
-            record(PhoneFormat.ListChange(kind: .add, playlist: playlistID, entry: entry), in: &library)
-            library.modified = Date()
             self.library = library
-            write(library)
+            record(PhoneFormat.ListChange(kind: .add, playlist: playlistID, entry: entry))
             added += 1
             PhonePreparer.shared.prepare(entry)
         }
@@ -451,18 +469,12 @@ final class LibraryStore {
     /// its title.
     func markPrepared(_ source: MediaSource, key: String, title: String, duration: Double) {
         guard var library else { return }
-        let link = source.persistString
-        library.items[link] = key
-        for l in library.playlists.indices {
-            for e in library.playlists[l].items.indices where library.playlists[l].items[e].source == link {
-                library.playlists[l].items[e].duration = duration
-                if Self.isPlaceholder(library.playlists[l].items[e].title, for: source) {
-                    library.playlists[l].items[e].title = title
-                }
-            }
-        }
+        let item = PhoneFormat.Prepared(key: key, title: title, duration: duration)
+        Self.showPrepared(source.persistString, item, in: &library)
         self.library = library
-        write(library)
+        var prepared = pending.prepared ?? [:]
+        prepared[source.persistString] = item
+        pending.prepared = prepared
     }
 
     /// A title standing in for the real one: the link, the video ID or "YouTube <ID>".
@@ -484,29 +496,30 @@ final class LibraryStore {
         if changed { self.library = library }
     }
 
-    @ObservationIgnored private var writes = 0
-
-    private func write(_ library: PhoneFormat.Library) {
+    /// Writes `phone.json` (what the Mac has not confirmed), through file coordination so iCloud Drive uploads
+    /// it at once. Only the phone writes it.
+    private func writeOutbox() {
         guard let folder else { return }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        let url = folder.appendingPathComponent(PhoneFormat.libraryFile)
-        let data: Data
-        do { data = try encoder.encode(library) } catch { errorMessage = error.localizedDescription; return }
-        // Written now, so a reload right after reads it; then touched through file coordination (off the main
-        // thread, it may wait for iCloud), so iCloud Drive sees the change and uploads it at once.
-        do { try data.write(to: url, options: .atomic) } catch { errorMessage = error.localizedDescription; return }
-        fileDate = PhoneFormat.modificationDate(url)
+        let outbox = PhoneFormat.Outbox(modified: Date(), edits: pending.edits, changes: pending.changes,
+                                        statuses: pending.statuses ?? [], requests: pending.requests ?? [])
+        guard let data = try? encoder.encode(outbox) else { return }
+        let url = folder.appendingPathComponent(PhoneFormat.outboxFile)
         #if DEBUG
-        print("library: written \(library.languages), \(library.edits?.count ?? 0) edits, pending \(pending.edits.count)/\(pending.changes.count)")
+        print("library: phone.json written: \(outbox.edits.count) edits, \(outbox.changes.count) changes, \(outbox.statuses.count) statuses, \(outbox.requests.count) requests")
         #endif
-        writes += 1
-        let write = writes
         Task.detached {
-            try? ICloud.write(data, to: url)
-            let date = PhoneFormat.modificationDate(url)
-            await MainActor.run { if self.writes == write { self.fileDate = date } }  // our own write, not news
+            do { try ICloud.write(data, to: url) } catch {
+                #if DEBUG
+                print("library: phone.json not written: \(error)")
+                #endif
+            }
+            #if DEBUG
+            try? await Task.sleep(for: .seconds(3))
+            print("library: phone.json iCloud \(ICloud.describe(url))")
+            #endif
         }
     }
 
@@ -527,6 +540,21 @@ enum ICloud {
             do { try data.write(to: url, options: .atomic) } catch { writeError = error }
         }
         if let error = coordinationError ?? writeError { throw error }
+    }
+
+    /// The file's iCloud state, for the debug log.
+    static func describe(_ url: URL) -> String {
+        var u = url
+        u.removeAllCachedResourceValues()
+        let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemIsUploadedKey,
+                                         .ubiquitousItemIsUploadingKey, .ubiquitousItemUploadingErrorKey,
+                                         .ubiquitousItemDownloadingErrorKey, .ubiquitousItemHasUnresolvedConflictsKey,
+                                         .contentModificationDateKey]
+        guard let v = try? u.resourceValues(forKeys: keys) else { return "no values" }
+        return "ubiquitous \(v.isUbiquitousItem.map(String.init) ?? "-") download \(v.ubiquitousItemDownloadingStatus?.rawValue ?? "-") "
+            + "uploaded \(v.ubiquitousItemIsUploaded.map(String.init) ?? "-") uploading \(v.ubiquitousItemIsUploading.map(String.init) ?? "-") "
+            + "upErr \(v.ubiquitousItemUploadingError?.localizedDescription ?? "-") downErr \(v.ubiquitousItemDownloadingError?.localizedDescription ?? "-") "
+            + "conflicts \(v.ubiquitousItemHasUnresolvedConflicts.map(String.init) ?? "-") mtime \(v.contentModificationDate.map { "\($0)" } ?? "-")"
     }
 
     static func status(_ url: URL) -> URLUbiquitousItemDownloadingStatus? {

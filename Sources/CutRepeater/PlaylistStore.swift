@@ -64,6 +64,8 @@ final class PlaylistStore {
     static let languagesKey = "playlistLanguages"
     /// IDs of the iPhone's category / playlist edits already applied (`applyPhoneEdits`).
     static let appliedEditsKey = "phoneEditsApplied"
+    /// The phone keeps sending what it has not seen confirmed: enough IDs that one is not dropped before it is seen.
+    static let appliedLimit = 1000
 
     /// The playlist window's left column (UserDefaults `playlistLanguages`).
     private(set) var languages: [String] = [] {
@@ -180,7 +182,7 @@ final class PlaylistStore {
     func applyPhoneEdits(_ edits: [PhoneFormat.ListEdit]) -> Int {
         var changed = 0
         var applied = UserDefaults.standard.stringArray(forKey: Self.appliedEditsKey) ?? []
-        defer { UserDefaults.standard.set(Array(applied.suffix(500)), forKey: Self.appliedEditsKey) }
+        defer { UserDefaults.standard.set(Array(applied.suffix(PlaylistStore.appliedLimit)), forKey: Self.appliedEditsKey) }
         for edit in edits where !applied.contains(edit.id.uuidString) {
             applied.append(edit.id.uuidString)
             let name = edit.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

@@ -136,4 +136,22 @@ enum PlaylistImport {
         fflush(stdout)
         exit(0)
     }
+
+    /// `CutRepeater --selftest-outbox <folder>`: takes the folder's `phone.json` into this build's own lists (twice:
+    /// the second time must take nothing), writes the folder's `playlists.json` with `applied`, and prints the lists.
+    static func outboxOnly() -> Bool {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--selftest-outbox"), args.count > i + 1 else { return false }
+        NSApp.windows.forEach { $0.orderOut(nil) }
+        PhoneSync.folderOverride = URL(fileURLWithPath: args[i + 1], isDirectory: true)
+        for _ in 0..<2 { print("taken", PhoneSync.importOutbox()) }
+        do { try PhoneSync.exportLibrary() } catch { print("export failed", error) }
+        let store = PlaylistStore.shared
+        for category in store.languages {
+            print(category, store.playlists(in: category).map { "\($0.name)(\($0.items.count)): " + $0.items.map { "\(String($0.title.prefix(16)))[\($0.status?.rawValue ?? "-")]" }.joined(separator: " | ") })
+        }
+        print("applied", PhoneSync.readLibrary()?.applied?.count ?? -1)
+        fflush(stdout)
+        exit(0)
+    }
 }

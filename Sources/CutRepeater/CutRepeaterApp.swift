@@ -12,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        if PhoneSync.exportOnly() || PhoneSync.syncOnly() || PlaylistImport.listOnly() || PlaylistImport.editsOnly() || MediaIndex.listOnly() || MediaIndex.deleteOnly() { return }
+        if PhoneSync.exportOnly() || PhoneSync.syncOnly() || PlaylistImport.listOnly() || PlaylistImport.editsOnly() || PlaylistImport.outboxOnly() || MediaIndex.listOnly() || MediaIndex.deleteOnly() { return }
         // Needed when launched as a bare SwiftPM executable (outside an .app bundle).
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()

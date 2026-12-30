@@ -419,10 +419,10 @@ enum PhoneSync {
     @MainActor
     @discardableResult
     static func importLibrary() -> Int {
-        // iCloud keeps a version both sides wrote at about the same time as a conflict, out of sight of the file:
+        var count = importOutbox()
+        // From before `phone.json`: iCloud keeps a version both sides wrote at about the same time as a conflict, out of sight of the file:
         // the edits and list changes the phone made in it are taken too (each once, by ID), its statuses are not
         // (older than the file's). The conflicts are marked resolved when the file is written (`exportLibrary`).
-        var count = 0
         let applied = Set(UserDefaults.standard.stringArray(forKey: PlaylistStore.appliedEditsKey) ?? [])
         for var library in conflictLibraries() where (library.modified ?? .distantPast) > library.exported {
             library.edits = library.edits?.filter { !applied.contains($0.id.uuidString) }
@@ -431,6 +431,40 @@ enum PhoneSync {
         }
         guard let library = readLibrary(), let modified = library.modified, modified > library.exported else { return count }
         return count + take(library, statuses: true)
+    }
+
+    static var outboxURL: URL { folder.appendingPathComponent(PhoneFormat.outboxFile) }
+
+    /// What the phone changed (`phone.json`, written only there): each edit, list change, status and request taken
+    /// once, by ID, and confirmed in the next `playlists.json` (`applied`), after which the phone stops sending it.
+    @MainActor
+    static func importOutbox() -> Int {
+        var data: Data?
+        NSFileCoordinator().coordinate(readingItemAt: outboxURL, options: [], error: nil) { url in
+            data = try? Data(contentsOf: url)
+        }
+        guard let data, let outbox = try? decoder.decode(PhoneFormat.Outbox.self, from: data) else { return 0 }
+        let done = Set(UserDefaults.standard.stringArray(forKey: PlaylistStore.appliedEditsKey) ?? [])
+        let statuses = outbox.statuses.filter { !done.contains($0.id.uuidString) }
+        let requests = outbox.requests.filter { $0.id.map { !done.contains($0.uuidString) } ?? false }
+        var library = PhoneLibrary(exported: .distantPast, languages: [], playlists: [], items: [:])
+        library.edits = outbox.edits.filter { !done.contains($0.id.uuidString) }
+        library.changes = outbox.changes.filter { $0.id.map { !done.contains($0.uuidString) } ?? false }
+        library.requests = requests
+        var count = take(library, statuses: false)
+        // Statuses in the order they were set: the last one for an entry wins.
+        var latest: [UUID: PlaylistStore.StudyStatus?] = [:]
+        for status in statuses { latest[status.entry] = status.status }
+        count += PlaylistStore.shared.mergeStatuses(latest)
+        // Edits and changes were recorded as they were applied (`take`).
+        var applied = UserDefaults.standard.stringArray(forKey: PlaylistStore.appliedEditsKey) ?? []
+        applied += statuses.map(\.id.uuidString) + requests.compactMap { $0.id?.uuidString }
+        UserDefaults.standard.set(Array(applied.suffix(PlaylistStore.appliedLimit)), forKey: PlaylistStore.appliedEditsKey)
+        // Confirmation is news for the phone even when nothing changed here.
+        if !statuses.isEmpty || !requests.isEmpty || !(library.edits ?? []).isEmpty || !(library.changes ?? []).isEmpty {
+            count = max(count, 1)
+        }
+        return count
     }
 
     @MainActor
@@ -443,7 +477,7 @@ enum PhoneSync {
         let deletes = (library.changes ?? []).filter { $0.kind == .delete && !applied.contains($0.id?.uuidString ?? "") }
         if !deletes.isEmpty {
             applied += deletes.compactMap { $0.id?.uuidString }
-            UserDefaults.standard.set(Array(applied.suffix(500)), forKey: PlaylistStore.appliedEditsKey)
+            UserDefaults.standard.set(Array(applied.suffix(PlaylistStore.appliedLimit)), forKey: PlaylistStore.appliedEditsKey)
             MediaIndex.shared.delete(deletes.compactMap { $0.entry.mediaSource }, exportToPhone: false)  // written by the caller
         }
         let listed = edited + PlaylistStore.shared.applyPhoneChanges(library.changes ?? [])
@@ -452,7 +486,7 @@ enum PhoneSync {
         let ids = (library.changes ?? []).compactMap { $0.id?.uuidString }.filter { !taken.contains($0) }
         if !ids.isEmpty {
             taken += ids
-            UserDefaults.standard.set(Array(taken.suffix(500)), forKey: PlaylistStore.appliedEditsKey)
+            UserDefaults.standard.set(Array(taken.suffix(PlaylistStore.appliedLimit)), forKey: PlaylistStore.appliedEditsKey)
         }
         PlaylistImport.take(library.requests ?? [])
         guard takesStatuses else { return listed }
@@ -677,6 +711,17 @@ extension ProjectModel {
             } else if conflicts {
                 PhoneSync.resolveConflicts()  // nothing new in them
             }
+            phoneLibrarySeen = PhoneSync.modificationDate(PhoneSync.libraryURL)
+        }
+        // What the phone changed since (`phone.json`): taken, and confirmed in `playlists.json`.
+        try? FileManager.default.startDownloadingUbiquitousItem(at: PhoneSync.outboxURL)
+        let outboxDate = PhoneSync.modificationDate(PhoneSync.outboxURL)
+        if outboxDate != phoneOutboxSeen {
+            if outboxDate != nil, PhoneSync.importLibrary() > 0 {
+                try? PhoneSync.exportLibrary()
+                infoMessage = tr("아이폰과 동기화 완료", "Synced with iPhone")
+            }
+            phoneOutboxSeen = outboxDate
             phoneLibrarySeen = PhoneSync.modificationDate(PhoneSync.libraryURL)
         }
         // Playlists changed here (items added or removed, lists made or renamed, statuses): written for the phone.
