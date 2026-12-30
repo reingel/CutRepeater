@@ -50,7 +50,9 @@ struct PlayerScreen: View {
             }
         }
         .animation(.snappy, value: player.message)
-        .fullScreenCover(isPresented: $landscape) { LandscapePlayer(isPresented: $landscape) }
+        .fullScreenCover(isPresented: $landscape) {
+            LandscapePlayer(isPresented: $landscape).presentationBackground(.clear)  // fades away over the player
+        }
         .onAppear {
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
             #if DEBUG

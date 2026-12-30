@@ -148,6 +148,15 @@ enum Orientation {
     }
 
     static func portrait() { set(.portrait, prefer: .portrait) }
+
+    /// Waits (up to a second) until the screen is upright.
+    static func waitForPortrait() async {
+        for _ in 0..<20 {
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            if scene?.effectiveGeometry.interfaceOrientation.isPortrait == true { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
 }
 
 /// The player full screen and sideways: the picture as large as it goes (sharp on a mirrored TV too, where the
@@ -162,8 +171,11 @@ struct LandscapePlayer: View {
     /// the last one.
     @State private var chrome = true
     @State private var lastTouch = Date()
-    /// Fades in while the screen turns.
+    /// Fades in while the screen turns (and out before it turns back).
     @State private var shown = false
+    @State private var closing = false
+    /// Faded away at the end of closing, showing the player behind.
+    @State private var faded = false
     private var player: PhonePlayer { .shared }
 
     var body: some View {
@@ -203,6 +215,7 @@ struct LandscapePlayer: View {
             .scaleEffect(shown ? 1 : 0.94)
         }
         .background(Color.black.ignoresSafeArea())
+        .opacity(faded ? 0 : 1)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .preferredColorScheme(.dark)
@@ -210,6 +223,12 @@ struct LandscapePlayer: View {
             Orientation.landscape()  // UIKit turns the screen with its own animation
             withAnimation(.easeOut(duration: 0.4)) { shown = true }
             touched()
+            #if DEBUG
+            // -landscapeClose YES: back to portrait 4 s later (the simulator cannot swipe).
+            if UserDefaults.standard.bool(forKey: "landscapeClose") {
+                Task { try? await Task.sleep(for: .seconds(4)); close() }
+            }
+            #endif
         }
         .onDisappear { Orientation.portrait() }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
@@ -231,12 +250,22 @@ struct LandscapePlayer: View {
         if !chrome { withAnimation(.easeOut(duration: 0.2)) { chrome = true } }
     }
 
-    /// Back to portrait: the screen turns first, the full screen goes without the slide.
+    /// Back to portrait, as opening in reverse: the screen turns with the picture showing (laid out upright as it
+    /// turns), and once it is upright the full screen fades away over the player, already upright behind it
+    /// (the cover's background is clear, `PlayerScreen`), and goes without the slide.
     private func close() {
+        guard !closing else { return }
+        closing = true
         Orientation.portrait()
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { isPresented = false }
+        Task {
+            await Orientation.waitForPortrait()
+            try? await Task.sleep(for: .milliseconds(300))  // the turn's own animation
+            withAnimation(.easeOut(duration: 0.25)) { faded = true }
+            try? await Task.sleep(for: .milliseconds(250))
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { isPresented = false }
+        }
     }
 }
 
