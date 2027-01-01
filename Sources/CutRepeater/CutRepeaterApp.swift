@@ -2,6 +2,11 @@ import AppKit
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// One window, one open item (the model is the app's): no tabs (View ▸ Show Tab Bar, New Tab).
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let input = SelfTest.input {
             NSApp.windows.forEach { $0.orderOut(nil) }
@@ -51,6 +56,14 @@ struct CutRepeaterApp: App {
             CommandMenu(tr("재생 목록", "Playlist")) {
                 PlaylistCommands(model: model)
             }
+            CommandGroup(replacing: .sidebar) {
+                SidePanelCommand()
+                Button(model.showTimeline ? tr("타임라인 감추기", "Hide Timeline") : tr("타임라인 보기", "Show Timeline")) {
+                    model.showTimeline.toggle()
+                    if !model.showTimeline { model.timelineFrame = .zero }  // no wheel zoom over the empty space
+                }
+                .keyboardShortcut("t")
+            }
             CommandGroup(replacing: .help) {
                 HelpMenuButton()
             }
@@ -94,5 +107,17 @@ private struct RecentMenu: View {
             }
         }
         .disabled(recent.items.isEmpty)
+    }
+}
+
+/// View ▸ Show / Hide Left Panel (⌘B, as in VS Code), also the toolbar button.
+private struct SidePanelCommand: View {
+    @AppStorage("showSidePanel") private var showSidePanel = true
+
+    var body: some View {
+        Button(showSidePanel ? tr("왼쪽 패널 감추기", "Hide Left Panel") : tr("왼쪽 패널 보기", "Show Left Panel")) {
+            withAnimation(.snappy(duration: 0.2)) { showSidePanel.toggle() }
+        }
+        .keyboardShortcut("b")
     }
 }

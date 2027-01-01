@@ -42,6 +42,8 @@ final class PlayerLayerView: NSView {
 
 /// Hides the mouse pointer once it has rested over the view for `delay`; any movement shows it again.
 struct HidesIdleCursor: ViewModifier {
+    /// Also how long the playback area's progress bar stays after the pointer last moved.
+    static let idleDelay: Duration = .seconds(5)
     let delay: Duration
     @ViewState private var timer: Task<Void, Never>?
 
@@ -61,7 +63,7 @@ struct HidesIdleCursor: ViewModifier {
 }
 
 extension View {
-    func hidesIdleCursor(after delay: Duration = .seconds(5)) -> some View {
+    func hidesIdleCursor(after delay: Duration = HidesIdleCursor.idleDelay) -> some View {
         modifier(HidesIdleCursor(delay: delay))
     }
 }

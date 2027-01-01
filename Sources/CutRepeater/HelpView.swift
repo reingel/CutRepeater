@@ -38,7 +38,8 @@ struct HelpView: View {
             ("⌘K", tr("문장 다시 나누기 (Split)", "Split into sentences again")),
         ]),
         (tr("재생 목록", "Playlist"), [
-            ("⇧⌘L", tr("재생 목록 창", "Playlist window")),
+            ("⌘L", tr("재생 목록 창 (붙어 있으면 보이기 / 감추기)", "Playlist window (docked: show / hide)")),
+            ("⌘B", tr("기본 패널 보이기 / 숨기기", "Show / hide the main panel")),
             ("⌘D", tr("현재 항목을 재생 목록에 추가", "Add the open item to the playlist")),
             ("⌘] / ⌘[", tr("다음 / 이전 항목", "Next / previous item")),
             (tr("연속 재생", "Continuous"), tr("항목이 끝나면 다음 항목 재생", "The next item plays when one ends")),
@@ -65,7 +66,7 @@ struct HelpView: View {
             ("⌥ + ← / →", tr("이전 / 다음 구분선으로 이동 후 정지 (선택)", "Go to the previous / next boundary, stop and select it")),
             (tr("⌘ + 휠, 핀치", "⌘ + wheel, pinch"), tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
             ("⇧ + + / −", tr("타임라인 확대 / 축소", "Zoom the timeline in / out")),
-            ("T", tr("타임라인 보이기 / 숨기기", "Show / hide the timeline")),
+            ("⌘T", tr("타임라인 보이기 / 숨기기", "Show / hide the timeline")),
             (tr("드래그(타임라인 위 막대)", "Drag (bar above the timeline)"), tr("타임라인 높이 조절 (보이는 줄 수, 최소 1줄)", "Resize the timeline (rows shown, at least one)")),
         ]),
         (tr("구분선", "Boundaries"), [

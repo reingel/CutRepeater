@@ -15,12 +15,130 @@ struct ContentView: View {
     @AppStorage("timelineRowsVideo") private var timelineRowsVideo = TimelineView.defaultVisibleRowsVideo
     @ViewState private var columnHeight: CGFloat = 0
     @ViewState private var resizeStartRows: Int?
+    /// The left panel (buttons, mode, sentence list), ⌘B or the toolbar button, UserDefaults `showSidePanel`.
+    @AppStorage("showSidePanel") private var showSidePanel = true
+    /// The pointer moved over the playback area lately: its progress bar shows.
+    @ViewState private var pointerActive = false
+    @ViewState private var pointerTimer: Task<Void, Never>?
+    private let dock = PlaylistDock.shared
+    /// The window's content size (the docked playlist may take what the main area leaves).
+    @ViewState private var contentSize: CGSize = .zero
+
+    /// The main panel's width, dragged at its right edge (UserDefaults `sidePanelWidth`).
+    @AppStorage("sidePanelWidth") private var storedPanelWidth: Double = 240
+    @ViewState private var panelResizeStart: Double?
+    private static let panelWidthRange: ClosedRange<Double> = 200...480
+
+    /// As dragged, narrower when the window leaves less (the main area keeps its minimum width, and a playlist
+    /// docked at the side its own).
+    private var sidePanelWidth: CGFloat {
+        let sideDock = dock.isShown(at: .left) || dock.isShown(at: .right) ? PlaylistDock.minSize : 0
+        let room = contentSize.width > 0 ? Double(contentSize.width) - Self.minMainWidth - sideDock - 8 : storedPanelWidth
+        return CGFloat(max(Self.panelWidthRange.lowerBound, min(storedPanelWidth, room)))
+    }
+    /// What the main column keeps beside a playlist docked at the left or right.
+    private static let minMainWidth: CGFloat = 480
+
+    /// The widest a playlist docked at the side may be now.
+    private var dockWidthLimit: CGFloat {
+        max(CGFloat(PlaylistDock.minSize), contentSize.width - (showSidePanel ? sidePanelWidth : 0) - Self.minMainWidth)
+    }
+
+    /// The tallest a playlist docked at the top or bottom may be now (the main area and a timeline row stay).
+    private var dockHeightLimit: CGFloat {
+        max(CGFloat(PlaylistDock.minSize), contentSize.height - Self.minMainHeight - Self.timelineChrome - timelinePitch - 20)
+    }
+
+    /// Where a docked playlist's area starts: beside the main panel.
+    private var dockLeading: CGFloat { showSidePanel ? sidePanelWidth + 7 : 0 }
+
+    private var dockWidth: CGFloat { min(CGFloat(dock.width), dockWidthLimit) }
+    private var dockHeight: CGFloat { min(CGFloat(dock.height), dockHeightLimit) }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidePanel
-                .frame(width: 240)
+        chrome(VStack(spacing: 0) {
+            layout
             Divider()
+            statusBar
+        })
+    }
+
+    /// The left panel, the main column and the docked playlist.
+    private var layout: some View {
+        HStack(spacing: 0) {
+            if showSidePanel {
+                sidePanel
+                    .frame(width: sidePanelWidth)
+                    .transition(.move(edge: .leading))
+                panelDivider
+            }
+            if dock.isShown(at: .left) {
+                DockedPlaylist(model: model).frame(width: dockWidth)
+                DockDivider(.left, limit: dockWidthLimit)
+            }
+            VStack(spacing: 0) {
+                if dock.isShown(at: .top) {
+                    DockedPlaylist(model: model).frame(height: dockHeight)
+                    DockDivider(.top, limit: dockHeightLimit)
+                }
+                mainColumn
+                if dock.isShown(at: .bottom) {
+                    DockDivider(.bottom, limit: dockHeightLimit)
+                    DockedPlaylist(model: model).frame(height: dockHeight)
+                }
+            }
+            if dock.isShown(at: .right) {
+                DockDivider(.right, limit: dockWidthLimit)
+                DockedPlaylist(model: model).frame(width: dockWidth)
+            }
+        }
+        .overlay {
+            DockPreview(dock: dock, size: CGSize(width: min(CGFloat(dock.width), dockWidthLimit),
+                                                 height: min(CGFloat(dock.height), dockHeightLimit)),
+                        leading: dockLeading)
+        }
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { contentSize = $0 }
+        .onChange(of: dockLeading, initial: true) { dock.leadingInset = dockLeading }
+        .frame(minWidth: Self.minMainWidth + 260 + (showSidePanel ? Self.panelWidthRange.lowerBound : 0), minHeight: 600)
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { showSidePanel.toggle() }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                }
+                .help(showSidePanel ? tr("왼쪽 패널 감추기 (⌘B)", "Hide the left panel (⌘B)")
+                                    : tr("왼쪽 패널 보기 (⌘B)", "Show the left panel (⌘B)"))
+            }
+            // The title in the middle (the window's own title, at the left after the button, is hidden).
+            ToolbarItem(placement: .principal) {
+                Text(windowTitle).font(.headline).lineLimit(1).truncationMode(.middle)
+            }
+        }
+    }
+
+    /// The main panel's right edge: drag it to make the panel wider or narrower.
+    private var panelDivider: some View {
+        Divider()
+            .frame(width: 7)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .pointerStyle(.columnResize)
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = panelResizeStart ?? Double(sidePanelWidth)
+                        panelResizeStart = start
+                        storedPanelWidth = min(max(start + value.translation.width, Self.panelWidthRange.lowerBound),
+                                               Self.panelWidthRange.upperBound)
+                    }
+                    .onEnded { _ in panelResizeStart = nil }
+            )
+            .help(tr("드래그해 기본 패널 폭 조절", "Drag to resize the main panel"))
+    }
+
+    /// The main area over the timeline and the status bar.
+    private var mainColumn: some View {
             VStack(spacing: 0) {
                 // The main area takes whatever height the (possibly multi-row) timeline leaves.
                 mainArea
@@ -31,18 +149,19 @@ struct ContentView: View {
                     TimelineView(model: model, zoom: model.zoom, visibleRows: timelineRows)
                         .background(FrameReporter { model.timelineFrame = $0 })
                         .padding(.horizontal, 8)
-                    statusBar
-                } else if model.info == nil {
-                    Divider()
-                    statusBar  // opening: what it is doing
+                    zoomBar
                 }
-                // T hides the status bar (and its timeline zoom) with the timeline.
+                // T hides the zoom bar with the timeline; the window's status bar stays.
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { columnHeight = $0 }
-        }
-        .frame(minWidth: 980, minHeight: 600)
+    }
+
+    /// The window's behaviour: keys, alerts, sheets, drops, launch.
+    private func chrome(_ view: some View) -> some View {
+        view
         .background(MainWindowReporter())
-        .navigationTitle(windowTitle)
+        .navigationTitle(windowTitle)  // the Window menu, Mission Control
+        .toolbar(removing: .title)  // shown in the middle of the toolbar instead (SwiftUI sets the window's title back)
         .alert(tr("오류", "Error"), isPresented: Binding(get: { model.errorMessage != nil },
                                            set: { if !$0 { model.errorMessage = nil } })) {
             Button(tr("확인", "OK")) { model.errorMessage = nil }
@@ -51,7 +170,7 @@ struct ContentView: View {
         }
         .onAppear {
             installKeyMonitor()
-            if ProcessInfo.processInfo.environment["CUTREPEATER_PLAYLIST_WINDOW"] == "1" {  // dev
+            if ProcessInfo.processInfo.environment["CUTREPEATER_PLAYLIST_WINDOW"] == "1", !dock.isDocked {  // dev
                 openWindow(id: PlaylistView.windowID)
             }
             remote.attach(model)
@@ -180,7 +299,21 @@ struct ContentView: View {
         }
         .overlay(alignment: .bottomLeading) {
             if model.info != nil {
-                PlaybackBadge(model: model, playback: model.playback).padding(10)
+                PlaybackBadge(model: model, playback: model.playback, showsBar: pointerActive).padding(10)
+            }
+        }
+        // The progress bar shows while the pointer moves over the area, and goes when it rests (with the pointer).
+        .onContinuousHover { phase in
+            pointerTimer?.cancel()
+            guard case .active = phase else {
+                withAnimation(.easeOut(duration: 0.2)) { pointerActive = false }
+                return
+            }
+            if !pointerActive { withAnimation(.easeOut(duration: 0.15)) { pointerActive = true } }
+            pointerTimer = Task { @MainActor in
+                try? await Task.sleep(for: HidesIdleCursor.idleDelay)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.3)) { pointerActive = false }
             }
         }
     }
@@ -191,8 +324,8 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 8) {
                 PanelButton(title: "Playlist", subtitle: tr("재생 목록", "Study a list in order"), systemImage: "list.bullet",
-                            shortcut: "⇧⌘L") {
-                    openWindow(id: PlaylistView.windowID)
+                            shortcut: "⌘L") {
+                    dock.show(openWindow)
                 }
 
                 // ⌘O / ⌘U live in the File menu (with Open Recent).
@@ -328,11 +461,13 @@ struct ContentView: View {
             .help(tr("드래그해 타임라인 높이 조절", "Drag to resize the timeline"))
     }
 
+    /// At the bottom of the window, whatever is shown: what is being done (or the last notice), Whisper, and the
+    /// iPhone remote. (Time, sentence, mode and subtitles are by the play button, `PlaybackBadge`.)
     private var statusBar: some View {
         HStack(spacing: 10) {
             if let busy = model.busy {
                 ProgressView().controlSize(.small)
-                Text(busy)
+                Text(busy).lineLimit(1)
                 if let p = model.progress {
                     ProgressView(value: p).frame(width: 160)
                     Text("\(Int(p * 100))%").monospacedDigit()
@@ -340,10 +475,9 @@ struct ContentView: View {
                 Button(tr("취소", "Cancel")) { model.cancel() }.controlSize(.small)
             } else if let message = model.infoMessage {
                 Text(message).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
-            }
-            Spacer()
-            if remote.isRunning {
-                RemoteIndicator(server: remote)
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.infoMessage = nil } }
+                    .help(message + "\n" + tr("클릭하면 감춥니다", "Click to dismiss"))
             }
             if model.isTranscribing {
                 HStack(spacing: 4) {
@@ -355,37 +489,45 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
                 .help(tr("Whisper가 백그라운드에서 받아쓰는 중입니다", "Whisper is transcribing in the background"))
             }
-            if model.info != nil {
-                HStack(spacing: 4) {
-                    Text(tr("타임라인 확대", "Timeline zoom")).foregroundStyle(.secondary)
-                    Button { model.zoom(steps: -1) } label: {
-                        Image(systemName: "minus.magnifyingglass")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(model.zoom <= ProjectModel.zoomRange.lowerBound)
-                    .help(tr("타임라인 축소", "Zoom out"))
-                    Slider(value: Binding(get: { model.zoom }, set: { model.setZoom($0) }),
-                           in: ProjectModel.zoomRange, step: 1)
-                        .frame(width: 70)
-                    Text("\(Int(model.zoom))×").monospacedDigit().frame(width: 22, alignment: .leading)
-                        .help(tr("타임라인을 더 많은 줄로 펼쳐 구분선·커서를 더 세밀하게 다룹니다. 타임라인 위에서 ⌘ + 마우스 휠로도 조절합니다.", "Spreads the timeline over more rows for finer control of boundaries and the cursor. ⌘ + mouse wheel over the timeline does the same."))
-                    Button { model.zoom(steps: 1) } label: {
-                        Image(systemName: "plus.magnifyingglass")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(model.zoom >= ProjectModel.zoomRange.upperBound)
-                    .help(tr("타임라인 확대", "Zoom in"))
-                }
-                .foregroundStyle(.secondary)
-                Text(tr("문장 \(model.sentenceCount)개", "\(model.sentenceCount) sentences")
-                     + (model.skippedCount == 0 ? "" : tr(" · 미재생 \(model.skippedCount)개", " · \(model.skippedCount) skipped"))
-                     + (model.bookmarkedCount == 0 ? "" : tr(" · 북마크 \(model.bookmarkedCount)개", " · \(model.bookmarkedCount) bookmarked")))
-                    .monospacedDigit()
+            Spacer(minLength: 10)
+            if remote.isRunning {
+                RemoteIndicator(server: remote)
             }
         }
         .font(.callout)
         .padding(.horizontal, 12)
-        .frame(height: 34)
+        .frame(height: 28)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    /// Under the timeline: its zoom.
+    private var zoomBar: some View {
+        HStack(spacing: 4) {
+            Spacer()
+            Text(tr("타임라인 확대", "Timeline zoom"))
+            Button { model.zoom(steps: -1) } label: {
+                Image(systemName: "minus.magnifyingglass")
+            }
+            .buttonStyle(.borderless)
+            .disabled(model.zoom <= ProjectModel.zoomRange.lowerBound)
+            .help(tr("타임라인 축소", "Zoom out"))
+            Slider(value: Binding(get: { model.zoom }, set: { model.setZoom($0) }),
+                   in: ProjectModel.zoomRange, step: 1)
+                .frame(width: 70)
+            Text("\(Int(model.zoom))×").monospacedDigit().frame(width: 22, alignment: .leading)
+                .help(tr("타임라인을 더 많은 줄로 펼쳐 구분선·커서를 더 세밀하게 다룹니다. 타임라인 위에서 ⌘ + 마우스 휠로도 조절합니다.", "Spreads the timeline over more rows for finer control of boundaries and the cursor. ⌘ + mouse wheel over the timeline does the same."))
+            Button { model.zoom(steps: 1) } label: {
+                Image(systemName: "plus.magnifyingglass")
+            }
+            .buttonStyle(.borderless)
+            .disabled(model.zoom >= ProjectModel.zoomRange.upperBound)
+            .help(tr("타임라인 확대", "Zoom in"))
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .frame(height: 30)
     }
 
     // MARK: Keyboard
@@ -490,9 +632,6 @@ struct ContentView: View {
         case 29: model.goToSegment(0)                           // 0: back to the start, playing
         case 8: model.addCutAtPlayhead()                        // C
         case 9: model.showSubtitles.toggle()                    // V: the subtitle on screen
-        case 17:                                                // T: show / hide the timeline
-            model.showTimeline.toggle()
-            if !model.showTimeline { model.timelineFrame = .zero }  // no wheel zoom over the empty space
         case 7: model.toggleSkipAtPlayhead()                    // X
         case 11: model.toggleBookmarkAtPlayhead()               // B
         default: return false
@@ -543,7 +682,7 @@ private struct FrameReporter: NSViewRepresentable {
 }
 
 /// Remembers the main window, so the study keys act only there.
-private struct MainWindowReporter: NSViewRepresentable {
+struct MainWindowReporter: NSViewRepresentable {
     @MainActor static weak var window: NSWindow?
 
     func makeNSView(context: Context) -> ReporterView { ReporterView() }
@@ -562,24 +701,76 @@ private struct MainWindowReporter: NSViewRepresentable {
 private struct PlaybackBadge: View {
     let model: ProjectModel
     let playback: PlaybackController
+    /// The pointer is moving over the playback area: the progress bar shows (the button always does).
+    let showsBar: Bool
+    /// Dragging the bar: the time it would go to (it goes there when let go).
+    @ViewState private var scrub: Double?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { playback.togglePlay() } label: {
+                Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                    .frame(width: 16)
+            }
+            .buttonStyle(.plain)
+            .help(tr("재생 / 정지 (Space)", "Play / pause (Space)"))
+            PlaybackStatus(model: model, playback: playback)
+            if showsBar || scrub != nil {
+                progressBar.transition(.opacity)
+            }
+            if let scrub {
+                Text(formatTime(scrub)).font(.caption).monospacedDigit()
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    /// As on the iPhone: where playback is in the whole item; drag (or click) to go elsewhere.
+    private var progressBar: some View {
+        let duration = max(model.duration, 0.001)
+        let fraction = min(max((scrub ?? playback.currentTime) / duration, 0), 1)
+        return GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.22)).frame(height: 4)
+                Capsule().fill(Color.accentColor).frame(width: geo.size.width * fraction, height: 4)
+                Circle().fill(.white).frame(width: 12, height: 12)
+                    .offset(x: geo.size.width * fraction - 6)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { scrub = Double(min(max($0.location.x / max(geo.size.width, 1), 0), 1)) * duration }
+                .onEnded { _ in
+                    if let scrub { playback.seek(to: scrub) }
+                    scrub = nil
+                })
+        }
+        .frame(height: 14)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// By the play button: time, sentence, mode and subtitles.
+private struct PlaybackStatus: View {
+    let model: ProjectModel
+    let playback: PlaybackController
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
             Text("\(formatTime(playback.currentTime)) / \(formatTime(model.duration))")
                 .monospacedDigit()
             Text(tr("문장 \(playback.currentSegment + 1) / \(model.sentenceCount)", "Sentence \(playback.currentSegment + 1) / \(model.sentenceCount)"))
                 .monospacedDigit()
             Text(model.repeatMode ? tr("반복", "Repeat") : tr("연속", "Continuous"))
                 .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
                 .padding(.horizontal, 6).padding(.vertical, 1)
                 .background(model.repeatMode ? Color.orange : Color.gray, in: Capsule())
             SubtitleBadge(model: model)
         }
-        .font(.callout)
-        .foregroundStyle(.white)
-        .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -600,26 +791,19 @@ private struct RemoteIndicator: View {
     }
 }
 
-/// Subtitle mode (V): on, off, or none loaded. Click to toggle.
+/// Subtitles: on, off (V), or none loaded.
 private struct SubtitleBadge: View {
     let model: ProjectModel
 
     var body: some View {
         let has = model.subtitles != nil
         let on = has && model.showSubtitles
-        Button {
-            model.showSubtitles.toggle()
-        } label: {
-            Label(!has ? tr("자막 없음", "No subtitles") : on ? tr("자막 켬", "Subtitles on") : tr("자막 끔", "Subtitles off"),
-                  systemImage: on ? "captions.bubble.fill" : "captions.bubble")
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(on ? Color.blue : Color.gray.opacity(has ? 1 : 0.5), in: Capsule())
-                .foregroundStyle(has ? .white : .white.opacity(0.6))
-        }
-        .buttonStyle(.plain)
-        .disabled(!has)
-        .help(has ? tr("자막 보이기 / 숨기기 (V)", "Show / hide subtitles (V)") : tr("이 미디어에는 자막이 없습니다", "This media has no subtitles"))
+        Label(!has ? tr("자막 없음", "No subtitles") : on ? tr("자막 켬", "Subtitles on") : tr("자막 끔", "Subtitles off"),
+              systemImage: on ? "captions.bubble.fill" : "captions.bubble")
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(on ? Color.blue : Color.gray.opacity(has ? 1 : 0.5), in: Capsule())
+            .foregroundStyle(has ? .white : .white.opacity(0.6))
     }
 }
 

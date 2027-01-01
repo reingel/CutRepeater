@@ -136,7 +136,7 @@ final class ProjectModel {
             do {
                 if let done = try await PlaylistImport.add(link, category: category) {
                     store.activeID = done.playlist
-                    infoMessage = done.message + tr(" 재생 목록 창(⇧⌘L)의 '\(category)'에 있습니다.", " It is under '\(category)' in the playlist window (⇧⌘L).")
+                    infoMessage = done.message + tr(" 재생 목록 창(⌘L)의 '\(category)'에 있습니다.", " It is under '\(category)' in the playlist window (⌘L).")
                 } else {
                     infoMessage = nil
                 }
@@ -219,7 +219,7 @@ final class ProjectModel {
     func openLastFile() -> Bool {
         guard let saved = UserDefaults.standard.string(forKey: Self.lastFileKey),
               let source = MediaSource(string: saved), !source.isMissing else { return false }
-        open(source)
+        open(source, autoplay: false)  // at launch: ready, not playing
         return true
     }
 
@@ -262,7 +262,8 @@ final class ProjectModel {
     /// Streamed: YouTube or a podcast (subtitles come from YouTube or Whisper).
     var isOnline: Bool { source?.isOnline == true }
 
-    func open(_ source: MediaSource) {
+    /// `autoplay`: a YouTube video or podcast plays as soon as it can (the analysis goes on meanwhile).
+    func open(_ source: MediaSource, autoplay: Bool = true) {
         guard FFmpeg.isAvailable else {
             errorMessage = FFmpegError.notFound("ffmpeg").errorDescription
             return
@@ -272,6 +273,7 @@ final class ProjectModel {
         let fromPhone = PhoneSync.pullPhoneChanges(for: source)
         playWhenReady = nil
         playlistMode = nil
+        self.autoplay = autoplay
         mainTask?.cancel()
         cancelWhisper()
         playback.unload()
@@ -471,13 +473,17 @@ final class ProjectModel {
     /// A link opened for the first time (no sidecar yet) plays at once, in continuous mode, while its subtitles,
     /// waveform and boundaries are made in the background, as on the phone. So does the next item of a playlist
     /// played on into (from its start; one entered from its end waits for its sentences).
+    /// A link opened plays as soon as it can, from where it was left (the first time in continuous mode);
+    /// subtitles, the waveform and the sentences are made meanwhile. A playlist move into an item that has its
+    /// sentences already plays its first / last sentence once they are set (`finishOpening`).
     private func playEarly(saved: Sidecar?) {
-        guard Self.isNew(saved), let source else { return }
+        guard autoplay, let source else { return }
+        let new = Self.isNew(saved)
         if let start = playWhenReady {
-            guard start == .first else { return }
+            guard new, start == .first else { return }
             playWhenReady = nil
         }
-        repeatMode = false
+        if new { repeatMode = false }
         Task { [weak self] in
             while let self, self.source == source, !self.playback.isReady {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -546,6 +552,8 @@ final class ProjectModel {
     enum PlayStart { case first, last }
     /// After a playlist move: which sentence of the item being opened to play once it is ready.
     @ObservationIgnored private var playWhenReady: PlayStart?
+    /// The item being opened plays as soon as it can (`playEarly`); not the one reopened at launch.
+    @ObservationIgnored private var autoplay = true
     /// The playback mode to keep when an item is opened from the playlist.
     @ObservationIgnored private var playlistMode: Bool?
 
@@ -891,8 +899,8 @@ final class ProjectModel {
 
     private var subtitleNote: String {
         subtitles.map {
-            isOnline ? tr(" 자막을 문장 \($0.cues.count)개로 정리했습니다 (V: 보기/숨기기).", " Subtitles regrouped into \($0.cues.count) sentences (V: show/hide).")
-                      : tr(" 자막 \($0.cues.count)개를 불러왔습니다 (V: 보기/숨기기).", " Loaded \($0.cues.count) subtitles (V: show/hide).")
+            isOnline ? tr(" 자막을 문장 \($0.cues.count)개로 정리했습니다.", " Subtitles regrouped into \($0.cues.count) sentences.")
+                      : tr(" 자막 \($0.cues.count)개를 불러왔습니다.", " Loaded \($0.cues.count) subtitles.")
         } ?? ""
     }
 

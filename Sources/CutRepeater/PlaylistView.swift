@@ -9,6 +9,8 @@ struct PlaylistView: View {
     static let windowID = "playlist"
 
     let model: ProjectModel
+    /// Shown in the main window (`DockedPlaylist`) rather than in its own window.
+    var docked = false
     @Bindable fileprivate var store = PlaylistStore.shared
     @ViewState fileprivate var selection = Set<UUID>()
     /// The name sheet: renaming a list, or naming a new one.
@@ -97,13 +99,14 @@ struct PlaylistView: View {
             itemColumn
                 .frame(minWidth: viewMode == .details ? widths.minWidth : 300, maxWidth: .infinity)
         }
-        .frame(minWidth: categoryWidth + listWidth + 2 + (viewMode == .details ? widths.minWidth : 300), minHeight: 320)
+        .frame(minWidth: docked ? 0 : categoryWidth + listWidth + 2 + (viewMode == .details ? widths.minWidth : 300),
+               minHeight: docked ? 0 : 320, alignment: .leading)
+        .clipped()
         // What is dragged is drawn here, over every column, under the pointer (`WindowGhost`).
         .overlay(alignment: .topLeading) { WindowGhostView(ghost: ghost) }
         .coordinateSpace(.named(WindowGhost.space))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { ghost.rootGlobal = $0 }
-        .glassWindowBackground()
-        .background(PlaylistWindowSetup())
+        .modifier(PlaylistWindowChrome(docked: docked))
         .sheet(item: $naming) { naming in
             NameSheet(title: naming.kind.title, name: naming.name) { name in
                 if let name { commit(naming.kind, name.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -553,7 +556,7 @@ struct PlaylistView: View {
     /// ↑↓ move the selection, Return opens the item.
     private func keyPressed(_ key: KeyEquivalent) -> Bool {
         if key == .return {
-            if open(selection) { dismissWindow(id: Self.windowID) }
+            if open(selection), !docked { dismissWindow(id: Self.windowID) }
             return true
         }
         let list = entries
@@ -583,7 +586,7 @@ struct PlaylistView: View {
 
     fileprivate func doubleClick(_ entry: PlaylistStore.Entry) {
         selection = [entry.id]
-        if open([entry.id]) { dismissWindow(id: Self.windowID) }
+        if open([entry.id]), !docked { dismissWindow(id: Self.windowID) }
     }
 
     /// The items' context menu (all view modes).
@@ -643,10 +646,9 @@ struct PlaylistView: View {
 
     @ViewBuilder
     private func listEntryMenu(_ ids: Set<UUID>) -> some View {
+        // In the iPhone's order: open in YouTube / Podcasts, study status, then remove, delete.
         Button(tr("열기", "Open")) { open(ids) }.disabled(ids.count != 1)
         externalOpen(entries.filter { ids.contains($0.id) })
-        Button(tr("재생 목록에서 제거", "Remove from Playlist")) { remove(ids) }.disabled(ids.isEmpty)
-        Button(tr("삭제…", "Delete…")) { confirmDeleteItems(ids) }.disabled(ids.isEmpty)
         Divider()
         // Study status: a check on the one all the chosen items have.
         let chosen = entries.filter { ids.contains($0.id) }
@@ -662,6 +664,9 @@ struct PlaylistView: View {
             }
             .disabled(ids.isEmpty)
         }
+        Divider()
+        Button(tr("재생 목록에서 제거", "Remove from Playlist")) { remove(ids) }.disabled(ids.isEmpty)
+        Button(tr("삭제…", "Delete…")) { confirmDeleteItems(ids) }.disabled(ids.isEmpty)
         Divider()
         Button(tr("링크 추가…", "Add Link…")) { askForLinks() }.disabled(!showsActive)
     }
@@ -985,8 +990,17 @@ struct PlaylistCommands: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button(tr("재생 목록 보기", "Show Playlist")) { openWindow(id: PlaylistView.windowID) }
-            .keyboardShortcut("l", modifiers: [.command, .shift])
+        Button(PlaylistDock.shared.isDocked && PlaylistDock.shared.shown ? tr("재생 목록 감추기", "Hide Playlist")
+                                                                          : tr("재생 목록 보기", "Show Playlist")) {
+            PlaylistDock.shared.show(openWindow)
+        }
+        .keyboardShortcut("l")
+        Menu(tr("재생 목록 위치", "Playlist Position")) {
+            ForEach(PlaylistDock.Edge.allCases) { edge in
+                Toggle(edge.title, isOn: Binding(get: { PlaylistDock.shared.edge == edge },
+                                                 set: { _ in PlaylistDock.shared.move(to: edge, openWindow) }))
+            }
+        }
         Button(tr("현재 항목을 재생 목록에 추가", "Add Current Item to Playlist")) { model.addCurrentToPlaylist() }
             .keyboardShortcut("d")
             .disabled(model.source == nil)
@@ -1527,6 +1541,21 @@ struct DetailWidths: Equatable {
     }
 }
 
+/// In its own window: the glass background and the window settings; docked, the panel's own background.
+private struct PlaylistWindowChrome: ViewModifier {
+    let docked: Bool
+
+    func body(content: Content) -> some View {
+        if docked {
+            content.scrollContentBackground(.hidden)
+        } else {
+            content
+                .glassWindowBackground()
+                .background(PlaylistWindowSetup())
+        }
+    }
+}
+
 /// The playlist window's own settings, applied once it is on screen:
 /// - in front of the main window (floating) while the app is active, an ordinary window
 ///   otherwise, so other apps' windows can cover it and it stays where it is;
@@ -1538,6 +1567,7 @@ private struct PlaylistWindowSetup: NSViewRepresentable {
 
     final class SetupView: NSView {
         private var observers: [NSObjectProtocol] = []
+        private let dragWatch = DockDragWatch()
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -1546,6 +1576,12 @@ private struct PlaylistWindowSetup: NSViewRepresentable {
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
             guard let window else { return }
+            // Docked (e.g. the window restored at launch): the playlist is in the main window instead.
+            if PlaylistDock.shared.isDocked {
+                DispatchQueue.main.async { [weak window] in window?.close() }
+                return
+            }
+            PlaylistDock.floatingWindow = window
             window.level = NSApp.isActive ? .floating : .normal
             let center = NotificationCenter.default
             observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak window] _ in
@@ -1554,9 +1590,23 @@ private struct PlaylistWindowSetup: NSViewRepresentable {
             observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak window] _ in
                 MainActor.assumeIsolated { window?.level = .normal }
             })
+            // Dragged by its title bar: dock it when let go at an edge of the main window.
+            observers.append(center.addObserver(forName: NSWindow.willMoveNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    if let window, NSEvent.pressedMouseButtons & 1 != 0 { self?.dragWatch.start(window) }
+                }
+            })
             window.setFrameAutosaveName("PlaylistWindow")
             // SwiftUI sizes the window after it appears: put the saved frame back once it has.
-            DispatchQueue.main.async { [weak window] in window?.setFrameUsingName("PlaylistWindow") }
+            // Undocked by dragging the panel's header away: the title bar goes under the pointer.
+            DispatchQueue.main.async { [weak window] in
+                guard let window else { return }
+                window.setFrameUsingName("PlaylistWindow")
+                if let point = PlaylistDock.shared.floatAt {
+                    PlaylistDock.shared.floatAt = nil
+                    window.setFrameTopLeftPoint(NSPoint(x: point.x - window.frame.width / 2, y: point.y + 14))
+                }
+            }
         }
 
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
