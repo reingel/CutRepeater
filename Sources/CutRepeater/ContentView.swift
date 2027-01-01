@@ -170,6 +170,7 @@ struct ContentView: View {
         }
         .onAppear {
             installKeyMonitor()
+            AppDelegate.model = model  // saved and synced with the phone when the app quits
             if ProcessInfo.processInfo.environment["CUTREPEATER_PLAYLIST_WINDOW"] == "1", !dock.isDocked {  // dev
                 openWindow(id: PlaylistView.windowID)
             }
@@ -202,10 +203,6 @@ struct ContentView: View {
                     }
                 }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            model.flushSave()
-            model.syncWithPhoneAtQuit()
         }
         .dropDestination(for: URL.self) { urls, _ in
             // A YouTube or Apple Podcasts link dragged from the browser, or a media file.

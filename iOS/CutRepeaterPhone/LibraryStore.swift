@@ -73,8 +73,29 @@ final class LibraryStore {
                 try? FileManager.default.startDownloadingUbiquitousItem(at: url)
                 let now = PhoneFormat.modificationDate(url)
                 if now != nil, now != self.fileDate { self.reload() }
+                self.refreshSidecars(folder)
             }
         }
+    }
+
+    /// Where each item was left (the Mac sends its position every few seconds while it plays): the item sidecars
+    /// are asked of iCloud, and the rows read again when one has changed.
+    @ObservationIgnored private var sidecarDates: [String: Date] = [:]
+
+    private func refreshSidecars(_ folder: URL) {
+        guard let keys = library?.items.values else { return }
+        let items = folder.appendingPathComponent(PhoneFormat.itemsFolder)
+        var changed = false
+        for key in Set(keys) {
+            let url = items.appendingPathComponent(key).appendingPathComponent("sidecar.json")
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            let date = PhoneFormat.modificationDate(url)
+            if sidecarDates[key] != date {
+                if sidecarDates[key] != nil { changed = true }
+                sidecarDates[key] = date
+            }
+        }
+        if changed { revision += 1 }
     }
 
     /// The folder picked in the document picker.

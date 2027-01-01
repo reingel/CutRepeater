@@ -606,8 +606,8 @@ final class PhonePlayer {
         updateNowPlaying()
     }
 
+    /// Writes now what changed (also the position alone: going to the background, the Mac should see it).
     func flushSave() {
-        guard saveTask != nil else { return }
         saveTask?.cancel()
         saveNow()
     }

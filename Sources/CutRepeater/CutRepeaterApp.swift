@@ -2,6 +2,18 @@ import AppKit
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// The app's model, for the save and phone sync when it quits (also when the last window closes, after
+    /// the window's views are gone).
+    @MainActor static weak var model: ProjectModel?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            guard let model = Self.model else { return }
+            model.flushSave()
+            model.syncWithPhoneAtQuit()
+        }
+    }
+
     /// One window, one open item (the model is the app's): no tabs (View ▸ Show Tab Bar, New Tab).
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false

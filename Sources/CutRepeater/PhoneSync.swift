@@ -58,6 +58,8 @@ enum PhoneSync {
         var failed: [String] = []
         /// Items whose phone sidecar was taken (the open one is reopened).
         var pulledSources: [MediaSource] = []
+        /// Items whose position (or mode) was taken from the phone.
+        var placeSources: [MediaSource] = []
     }
 
     /// Brings every item in step. Runs off the main thread: copying media can take a while.
@@ -113,11 +115,11 @@ enum PhoneSync {
             report.pulled += 1
             // The open item is reopened only for new boundaries or marks, not for a position alone.
             if result.tookStructure { report.pulledSources.append(source) }
+            if result.tookPlace { report.placeSources.append(source) }
         }
-        if light && merged.structure == phone.structure {
-            // Only the position or mode differs: not worth a push while running (it could also land on top of
-            // an edit the phone made that iCloud has not brought here yet). Full syncs send it.
-        } else if !merged.sameContent(phone) {
+        // The position goes too (as often as the watch runs): the phone keeps its own newer structure if this
+        // lands on top of an edit iCloud has not brought here yet (`earlierStructures` there).
+        if !merged.sameContent(phone) {
             if light, FileManager.default.fileExists(atPath: dir.appendingPathComponent("words.json").path) {
                 try pushSidecar(source)
             } else if try push(entry, media: media) {
@@ -236,8 +238,9 @@ enum PhoneSync {
             // Opened on the Mac (it has sentences now) but not sent yet, e.g. added on the phone.
             if !isExported(entry.source), !entry.source.isMissing,
                FileManager.default.fileExists(atPath: entry.source.sidecarURL.path) { return true }
+            // The open item: new boundaries or marks, or a new position (it plays, or was moved).
             if entry.source == open, let local = SidecarStore.load(for: entry.source), let base = base(for: entry.source),
-               local.structure != base.structure {
+               !local.sameContent(base) {
                 return true
             }
             return false
@@ -677,6 +680,7 @@ extension ProjectModel {
             phoneSyncing = false
             phoneSeen = PhoneSync.phoneDates(entries)
             startPhoneWatch()
+            followPhonePosition(report)
             if let source, report.pulledSources.contains(source) {
                 takeSidecarFromDisk()  // the phone's boundaries and marks
             } else {
@@ -701,6 +705,7 @@ extension ProjectModel {
 
     private func syncChangedItems() async {
         guard !phoneSyncing, PhoneSync.isSetUp else { return }
+        if playback.isPlaying { flushSave() }  // the position now, to send
         // Statuses and list changes made on the phone (`playlists.json` rewritten there).
         let libraryDate = PhoneSync.modificationDate(PhoneSync.libraryURL)
         let conflicts = PhoneSync.hasConflicts
@@ -747,6 +752,7 @@ extension ProjectModel {
             let first = PhoneSync.sync(new, media: true, light: true)
             report.pushed += first.pushed
             report.failed += first.failed
+            report.placeSources += first.placeSources
             return report
         }.value
         if !new.isEmpty {
@@ -755,6 +761,7 @@ extension ProjectModel {
         }
         phoneSyncing = false
         phoneSeen.merge(PhoneSync.phoneDates(changed)) { _, b in b }
+        followPhonePosition(report)
         if let source, report.pulledSources.contains(source) {
             takeSidecarFromDisk()
             infoMessage = tr("아이폰과 동기화 완료", "Synced with iPhone")
@@ -767,9 +774,24 @@ extension ProjectModel {
         if !report.failed.isEmpty { errorMessage = report.failed.joined(separator: "\n") }
     }
 
+    /// The open item was played on to another position on the phone: while it is paused here, the playhead goes
+    /// there too (otherwise the next save here would send the old position back).
+    private func followPhonePosition(_ report: PhoneSync.Report) {
+        guard let source, report.placeSources.contains(source), !playback.isPlaying,
+              let saved = SidecarStore.load(for: source), let position = saved.position,
+              abs(position - playback.currentTime) > 0.5 else { return }
+        playback.seek(to: position)
+        if repeatMode != saved.repeatMode { repeatMode = saved.repeatMode }
+    }
+
     /// When the app quits: boundaries, marks and statuses only (media waits for the next sync), right away.
     func syncWithPhoneAtQuit() {
-        guard PhoneSync.isSetUp, !phoneSyncing else { return }
+        guard PhoneSync.isSetUp, !PhoneSync.isExportTest else { return }
+        phoneWatch?.cancel()
+        // A sync still running (the watch's) finishes first: its result comes back on the main thread.
+        let deadline = Date().addingTimeInterval(5)
+        while phoneSyncing, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        phoneSyncing = false
         flushSave()
         PhoneSync.importLibrary()
         _ = PhoneSync.sync(PhoneSync.playlistEntries, media: false)
