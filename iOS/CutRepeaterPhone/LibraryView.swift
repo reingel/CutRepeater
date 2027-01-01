@@ -20,6 +20,8 @@ struct LibraryView: View {
     @State private var reorder: Reorder?
     /// The playlist card an item is held over (dropping moves it there).
     @State private var dropTarget: String?
+    /// The category chip an item is held over (its playlists come up).
+    @State private var chipTarget: String?
     /// Where the chips, cards and rows are, each in its row or list (for the place under the finger).
     @State private var frames: [String: CGRect] = [:]
 
@@ -185,7 +187,8 @@ struct LibraryView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(placed(store.categories, kind: "cat", id: { $0 }), id: \.self) { name in
-                    Chip(title: name, selected: name == currentCategory) {
+                    Chip(title: name, selected: name == currentCategory, targeted: chipTarget == name,
+                         count: store.playlists(in: name).count) {
                         category = name
                         playlistID = store.playlists(in: name).first?.id.uuidString ?? ""
                     }
@@ -203,7 +206,18 @@ struct LibraryView: View {
                     }
                 }
             }
-            .reorderDrop(kind: "cat", axis: .horizontal, order: store.categories, frames: frames, reorder: $reorder) {
+            .reorderDrop(kind: "cat", axis: .horizontal, order: store.categories, frames: frames, reorder: $reorder,
+                         into: $chipTarget, springItem: { name in
+                             // An item held over a category a moment: its playlists come up, to drop it on one.
+                             Task {
+                                 try? await Task.sleep(for: .milliseconds(350))
+                                 guard chipTarget == name, name != currentCategory else { return }
+                                 withAnimation(.snappy(duration: 0.22)) {
+                                     category = name
+                                     playlistID = store.playlists(in: name).first?.id.uuidString ?? ""
+                                 }
+                             }
+                         }) {
                 store.moveCategory($0, to: $1)
             }
         }
@@ -293,6 +307,11 @@ struct LibraryView: View {
                         }
                     }
                     Divider()
+                    if list.language != PlaylistStore.archiveCategory {
+                        Button { withAnimation(.snappy) { store.moveToArchive(entry.id) } } label: {
+                            Label(tr("Archive로 옮기기", "Move to Archive"), systemImage: "archivebox")
+                        }
+                    }
                     Button { store.remove(entry.id, from: list.id) } label: {
                         Label(tr("재생 목록에서 제거", "Remove from Playlist"), systemImage: "minus.circle")
                     }
@@ -638,12 +657,13 @@ extension View {
     /// `into`), which moves it into that playlist.
     func reorderDrop(kind: String, axis: Axis, order: [String], frames: [String: CGRect], reorder: Binding<Reorder?>,
                      into: Binding<String?> = .constant(nil), takeItem: ((String, String) -> Void)? = nil,
+                     springItem: ((String) -> Void)? = nil,
                      move: @escaping (String, Int) -> Void) -> some View {
         self
             .coordinateSpace(.named(kind))
             .onDrop(of: [.plainText, .utf8PlainText, .text],
                     delegate: ReorderDrop(kind: kind, axis: axis, order: order, frames: frames, reorder: reorder,
-                                          into: into, takeItem: takeItem, move: move))
+                                          into: into, takeItem: takeItem, springItem: springItem, move: move))
     }
 }
 
@@ -655,11 +675,13 @@ private struct ReorderDrop: DropDelegate {
     @Binding var reorder: Reorder?
     @Binding var into: String?
     let takeItem: ((String, String) -> Void)?
+    /// Category chips: an item held over one (its ID given) brings up its playlists.
+    let springItem: ((String) -> Void)?
     let move: (String, Int) -> Void
 
     /// An item from the list below, held over these playlist cards.
     @MainActor private var item: String? {
-        guard takeItem != nil, let d = reorderDragging, d.hasPrefix("item:") else { return nil }
+        guard takeItem != nil || springItem != nil, let d = reorderDragging, d.hasPrefix("item:") else { return nil }
         return String(d.dropFirst("item:".count))
     }
 
@@ -688,8 +710,12 @@ private struct ReorderDrop: DropDelegate {
     @MainActor func dropUpdated(info: DropInfo) -> DropProposal? {
         if item != nil {
             let card = card(info)
-            if into != card { withAnimation(.snappy(duration: 0.15)) { into = card } }
-            return DropProposal(operation: card == nil ? .forbidden : .move)
+            if into != card {
+                withAnimation(.snappy(duration: 0.15)) { into = card }
+                if let card { springItem?(card) }
+            }
+            // Over a category (it only opens): no drop there, but no forbidden sign either.
+            return DropProposal(operation: card == nil ? .forbidden : takeItem == nil ? .cancel : .move)
         }
         guard let dragged else {
             print("drop: \(kind) forbidden, dragging \(reorderDragging ?? "nil")")
@@ -712,12 +738,12 @@ private struct ReorderDrop: DropDelegate {
     }
 
     @MainActor func performDrop(info: DropInfo) -> Bool {
-        if let item, let takeItem {
+        if let item {
             let card = card(info)
             into = nil
             reorderDragging = nil
-            print("drop: item \(item) onto card \(card ?? "none")")
-            guard let card else { return false }
+            print("drop: item \(item) onto \(kind) \(card ?? "none")")
+            guard let card, let takeItem else { return false }
             takeItem(item, card)
             return true
         }

@@ -297,6 +297,31 @@ final class PlaylistStore {
         save()
     }
 
+    /// The category finished items are put away in ("Move to Archive").
+    static let archiveCategory = "Archive"
+
+    /// Moves entries into the Archive category (made if missing), each into a playlist there named after the
+    /// category it was in (made if missing). The active list stays as it is.
+    func moveToArchive(_ ids: Set<UUID>) {
+        let archive = Self.archiveCategory
+        let groups = playlists.filter { $0.language != archive }
+            .map { list in (list.language ?? list.name, Set(list.items.filter { ids.contains($0.id) }.map(\.id))) }
+            .filter { !$0.1.isEmpty }
+        guard !groups.isEmpty else { return }
+        addLanguage(archive)
+        for (name, moving) in groups {
+            let target: UUID
+            if let list = playlists.first(where: { $0.language == archive && $0.name == name }) {
+                target = list.id
+            } else {
+                let list = Playlist(name: name, language: archive)
+                playlists.append(list)
+                target = list.id
+            }
+            moveEntries(moving, to: target)
+        }
+    }
+
     func setLanguage(_ id: UUID, to language: String) {
         guard languages.contains(language), let i = playlists.firstIndex(where: { $0.id == id }) else { return }
         playlists[i].language = language

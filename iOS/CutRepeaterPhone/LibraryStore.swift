@@ -411,7 +411,21 @@ final class LibraryStore {
         self.library = library
         record(PhoneFormat.ListChange(kind: .remove, playlist: source, entry: entry))
         if !already { record(PhoneFormat.ListChange(kind: .add, playlist: target, entry: entry)) }
-        errorMessage = tr("'\(library.playlists[to].name)'(으)로 옮겼습니다.", "Moved to '\(library.playlists[to].name)'.")
+        let place = "\(library.playlists[to].language ?? "") › \(library.playlists[to].name)"
+        errorMessage = tr("'\(place)'(으)로 옮겼습니다.", "Moved to '\(place)'.")
+    }
+
+    /// "Move to Archive": into the Archive category (made if missing), into a playlist there named after the
+    /// category it is in (made if missing). The Mac does the same from the edits and changes.
+    func moveToArchive(_ entryID: UUID) {
+        let archive = PlaylistStore.archiveCategory
+        guard let library, let from = library.playlists.first(where: { $0.items.contains { $0.id == entryID } }),
+              from.language != archive else { return }
+        if !library.languages.contains(archive) { newCategory(archive) }
+        let name = from.language ?? from.name
+        let target = self.library?.playlists.first { $0.language == archive && $0.name == name }?.id
+            ?? newPlaylist(name, in: archive)
+        if let target { moveEntry(entryID, to: target) }
     }
 
     /// Removes an item from a playlist here and asks the Mac to do the same (`changes`).

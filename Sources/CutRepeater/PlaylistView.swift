@@ -646,7 +646,7 @@ struct PlaylistView: View {
 
     @ViewBuilder
     private func listEntryMenu(_ ids: Set<UUID>) -> some View {
-        // In the iPhone's order: open in YouTube / Podcasts, study status, then remove, delete.
+        // In the iPhone's order: open in YouTube / Podcasts, study status, then archive, remove, delete.
         Button(tr("열기", "Open")) { open(ids) }.disabled(ids.count != 1)
         externalOpen(entries.filter { ids.contains($0.id) })
         Divider()
@@ -665,6 +665,15 @@ struct PlaylistView: View {
             .disabled(ids.isEmpty)
         }
         Divider()
+        if store.active.language != PlaylistStore.archiveCategory {
+            Button(tr("Archive로 옮기기", "Move to Archive")) {
+                store.moveToArchive(ids)
+                selection = []
+            }
+            .disabled(ids.isEmpty)
+            .help(tr("Archive 분류에서 원래 분류 이름의 재생 목록으로 옮깁니다(없으면 만듭니다)",
+                     "Moves to the playlist named after its category in the Archive category (made if missing)"))
+        }
         Button(tr("재생 목록에서 제거", "Remove from Playlist")) { remove(ids) }.disabled(ids.isEmpty)
         Button(tr("삭제…", "Delete…")) { confirmDeleteItems(ids) }.disabled(ids.isEmpty)
         Divider()

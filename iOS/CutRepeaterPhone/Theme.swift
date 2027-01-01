@@ -91,16 +91,28 @@ struct PlayButton: View {
 struct Chip: View {
     let title: String
     let selected: Bool
+    /// An item is held over it (dragged from the list: its playlists come up).
+    var targeted = false
+    /// Shown after the title, dimmer (a category's playlists).
+    var count: Int?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 15, weight: selected ? .semibold : .regular))
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 15, weight: selected ? .semibold : .regular))
+                if let count {
+                    Text("\(count)").font(.system(size: 13).monospacedDigit()).opacity(0.6)
+                }
+            }
                 .foregroundStyle(selected ? Theme.onAccent : .white)
                 .padding(.horizontal, 16).frame(height: 36)
                 .background(Capsule().fill(selected ? Theme.accent : Theme.control))
                 .overlay(Capsule().strokeBorder(selected ? .clear : Theme.controlLine))
+                .overlay(Capsule().strokeBorder(Theme.accent, lineWidth: targeted ? 2 : 0))
+                .scaleEffect(targeted ? 1.08 : 1)
+                .animation(.snappy(duration: 0.15), value: targeted)
         }
         .buttonStyle(.plain)
     }
