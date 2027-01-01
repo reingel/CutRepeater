@@ -54,7 +54,9 @@ struct PlaylistView: View {
     @AppStorage("playlistViewMode") fileprivate var viewMode: ViewMode = .list
     /// Details column widths, dragged in the header (UserDefaults `playlistColumn…`).
     @AppStorage("playlistColumnSource") private var sourceWidth = Double(Column.source)
-    @AppStorage("playlistColumnLength") private var lengthWidth = Double(Column.length)
+    @AppStorage("playlistColumnTime") private var timeWidth = Double(Column.time)
+    @AppStorage("playlistColumnSentence") private var sentenceWidth = Double(Column.sentence)
+    @AppStorage("playlistColumnPercent") private var percentWidth = Double(Column.percent)
     @AppStorage("playlistColumnProgress") private var progressWidth = Double(Column.progress)
     @AppStorage("playlistColumnStatus") private var statusWidth = Double(Column.status)
     @ViewState private var resizeStart: Double?
@@ -64,7 +66,8 @@ struct PlaylistView: View {
     @ViewState private var columnResizeStart: Double?
 
     private var widths: DetailWidths {
-        DetailWidths(source: sourceWidth, length: lengthWidth, progress: progressWidth, status: statusWidth)
+        DetailWidths(source: sourceWidth, time: timeWidth, sentence: sentenceWidth, percent: percentWidth,
+                     progress: progressWidth, status: statusWidth)
     }
 
     enum ViewMode: String, CaseIterable, Identifiable {
@@ -515,11 +518,18 @@ struct PlaylistView: View {
         switch viewMode {
         case .list, .details:
             VStack(spacing: 0) {
-                if viewMode == .details { detailsHeader }
                 ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(entries) { entry in
-                            itemRow(entry)
+                    // The details header is pinned in the scroll view, so it is as wide as the rows (a scroll
+                    // bar that stays, with a mouse, narrows both).
+                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        Section {
+                            ForEach(entries) { entry in
+                                itemRow(entry)
+                            }
+                        } header: {
+                            if viewMode == .details {
+                                detailsHeader.background(.bar)
+                            }
                         }
                     }
                     .coordinateSpace(.named(Self.itemSpace))
@@ -686,8 +696,10 @@ struct PlaylistView: View {
     fileprivate enum Column {
         static let title: CGFloat = 140   // at least
         static let source: CGFloat = 70
-        static let length: CGFloat = 56
-        static let progress: CGFloat = 84
+        static let time: CGFloat = 104
+        static let sentence: CGFloat = 72
+        static let percent: CGFloat = 40
+        static let progress: CGFloat = 70
         static let status: CGFloat = 80
     }
 
@@ -696,10 +708,14 @@ struct PlaylistView: View {
             Text(tr("제목", "Title")).frame(minWidth: Column.title, maxWidth: .infinity, alignment: .leading)
             resizeHandle($sourceWidth)
             Text(tr("출처", "Source")).frame(width: widths.source, alignment: .leading)
-            resizeHandle($lengthWidth)
-            Text(tr("길이", "Length")).frame(width: widths.length, alignment: .trailing)
+            resizeHandle($timeWidth)
+            Text(tr("재생 / 길이", "Time / Length")).frame(width: widths.time, alignment: .trailing)
+            resizeHandle($sentenceWidth)
+            Text(tr("문장", "Sentence")).frame(width: widths.sentence, alignment: .trailing)
+            resizeHandle($percentWidth)
+            Text("%").frame(width: widths.percent, alignment: .trailing)
             resizeHandle($progressWidth)
-            Text(tr("진행률", "Progress")).frame(width: widths.progress, alignment: .leading)
+            Text(tr("진행", "Progress")).frame(width: widths.progress, alignment: .leading)
             resizeHandle($statusWidth)
             Text(tr("상태", "Status")).frame(width: widths.status, alignment: .leading)
         }
@@ -1483,6 +1499,7 @@ private struct DetailsRow: View {
     let playback: PlaybackController
     let widths: DetailWidths
     @ViewState private var savedPosition: Double?
+    @ViewState private var savedSentence: (number: Int, count: Int)?
 
     private typealias Column = PlaylistView.Column
 
@@ -1493,6 +1510,9 @@ private struct DetailsRow: View {
         let length = current ? model.duration : (entry.duration ?? 0)
         let position = current ? playback.currentTime : savedPosition
         let progress: Double? = length > 0 ? position.map { min(max($0 / length, 0), 1) } : nil
+        // The open item: where it plays now (once its waveform, and so its sentences, are made).
+        let sentence = !current ? savedSentence
+            : model.envelope == nil ? nil : (number: playback.currentSegment + 1, count: model.sentenceCount)
         HStack(spacing: DetailWidths.gap) {
             HStack(spacing: 6) {
                 Image(systemName: current ? "speaker.wave.2.fill" : (source?.systemImage ?? "questionmark"))
@@ -1505,16 +1525,21 @@ private struct DetailsRow: View {
             .frame(minWidth: Column.title, maxWidth: .infinity, alignment: .leading)
             Text(source?.kindTitle ?? "—").lineLimit(1).frame(width: widths.source, alignment: .leading)
                 .foregroundStyle(.secondary)
-            Text(length > 0 ? Self.format(length) : "—").monospacedDigit().lineLimit(1)
-                .frame(width: widths.length, alignment: .trailing)
+            Text(length > 0 ? "\(position.map(Self.format) ?? "—") / \(Self.format(length))" : "—")
+                .monospacedDigit().lineLimit(1)
+                .frame(width: widths.time, alignment: .trailing)
                 .foregroundStyle(.secondary)
-            HStack(spacing: 4) {
-                ProgressView(value: progress ?? 0).controlSize(.mini).frame(maxWidth: 80)
-                Text(progress.map { "\(Int(($0 * 100).rounded()))%" } ?? "—").monospacedDigit()
-                    .font(.caption).foregroundStyle(.secondary).fixedSize()
-            }
-            .opacity(progress == nil ? 0.4 : 1)
-            .frame(width: widths.progress, alignment: .leading)
+            Text(sentence.map { "\($0.number) / \($0.count)" } ?? "—")
+                .monospacedDigit().lineLimit(1)
+                .frame(width: widths.sentence, alignment: .trailing)
+                .foregroundStyle(.secondary)
+            Text(progress.map { "\(Int(($0 * 100).rounded()))%" } ?? "—")
+                .monospacedDigit().lineLimit(1)
+                .frame(width: widths.percent, alignment: .trailing)
+                .foregroundStyle(.secondary)
+            ProgressView(value: progress ?? 0).controlSize(.mini)
+                .opacity(progress == nil ? 0.4 : 1)
+                .frame(width: widths.progress, alignment: .leading)
             Label(entry.studyStatus.title, systemImage: entry.studyStatus.systemImage)
                 .font(.caption).lineLimit(1)
                 .foregroundStyle(entry.studyStatus.color)
@@ -1525,7 +1550,9 @@ private struct DetailsRow: View {
         // The saved position (the sidecar's), read again when the open item changes, since
         // leaving an item saves where it was.
         .task(id: "\(entry.source)|\(model.source?.persistString ?? "")") {
-            savedPosition = source.flatMap { SidecarStore.load(for: $0)?.position } ?? (entry.duration != nil ? 0 : nil)
+            let sidecar = source.flatMap { SidecarStore.load(for: $0) }
+            savedPosition = sidecar?.position ?? (entry.duration != nil ? 0 : nil)
+            savedSentence = sidecar?.savedSentence
         }
     }
 
@@ -1539,14 +1566,16 @@ private struct DetailsRow: View {
 /// The details columns' widths (the title takes what is left).
 struct DetailWidths: Equatable {
     var source: Double
-    var length: Double
+    var time: Double
+    var sentence: Double
+    var percent: Double
     var progress: Double
     var status: Double
     /// Between columns: the header's resize handles.
     static let gap: CGFloat = 8
     /// The right column's narrowest width: every column, the gaps and the insets.
     var minWidth: CGFloat {
-        PlaylistView.Column.title + source + length + progress + status + 4 * Self.gap + 2 * 18 + 24
+        PlaylistView.Column.title + source + time + sentence + percent + progress + status + 6 * Self.gap + 2 * 18 + 24
     }
 }
 

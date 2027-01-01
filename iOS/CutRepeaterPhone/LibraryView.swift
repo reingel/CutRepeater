@@ -288,7 +288,7 @@ struct LibraryView: View {
                     PhonePlayer.shared.open(entry, in: list.id, play: true)
                     playing = true
                 } label: {
-                    EntryRow(entry: entry, sent: sent, progress: store.progress(entry),
+                    EntryRow(entry: entry, sent: sent, study: store.study(entry),
                              preparing: PhonePreparer.shared.stage[entry.source])
                 }
                 .buttonStyle(.plain)
@@ -512,8 +512,9 @@ struct LibraryView: View {
 struct EntryRow: View {
     let entry: PlaylistStore.Entry
     let sent: Bool
-    let progress: Double?
+    let study: LibraryStore.Study
     var preparing: String?
+    private var progress: Double? { study.progress }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -541,7 +542,12 @@ struct EntryRow: View {
         var parts = [kind]
         if let preparing { parts.append(preparing + "…") }
         else if !sent, entry.mediaSource?.isOnline != true { parts.append(tr("맥에서 보내야 함", "Send from the Mac")) }
-        else if let d = entry.duration { parts.append(Self.time(d)) }
+        else {
+            // Source · time / length · sentence / sentences · progress
+            if let d = entry.duration { parts.append("\(study.position.map(Self.time) ?? "—") / \(Self.time(d))") }
+            if let s = study.sentence { parts.append("\(s.number) / \(s.count)") }
+            if let p = study.progress { parts.append("\(Int((p * 100).rounded()))%") }
+        }
         return parts.joined(separator: " · ")
     }
 

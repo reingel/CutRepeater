@@ -133,15 +133,25 @@ final class LibraryStore {
         return folder.appendingPathComponent(PhoneFormat.itemsFolder).appendingPathComponent(key, isDirectory: true)
     }
 
-    /// 0...1 from the sidecar's saved position, nil when unknown.
-    func progress(_ entry: PlaylistStore.Entry) -> Double? {
-        _ = revision
-        guard let dir = itemDir(entry), let duration = entry.duration, duration > 0,
-              let data = try? Data(contentsOf: dir.appendingPathComponent("sidecar.json")),
-              let sidecar = try? JSONDecoder().decode(Sidecar.self, from: data),
-              let position = sidecar.position else { return nil }
-        return min(max(position / duration, 0), 1)
+    /// Where an item was left, from its sidecar: position, sentence and progress.
+    struct Study {
+        var position: Double?
+        var sentence: (number: Int, count: Int)?
+        /// 0...1, nil when unknown.
+        var progress: Double?
     }
+
+    func study(_ entry: PlaylistStore.Entry) -> Study {
+        _ = revision
+        guard let dir = itemDir(entry),
+              let data = try? Data(contentsOf: dir.appendingPathComponent("sidecar.json")),
+              let sidecar = try? JSONDecoder().decode(Sidecar.self, from: data) else { return Study() }
+        let progress = entry.duration.flatMap { d in d > 0 ? sidecar.position.map { min(max($0 / d, 0), 1) } : nil }
+        return Study(position: sidecar.position, sentence: sidecar.savedSentence, progress: progress)
+    }
+
+    /// 0...1 from the sidecar's saved position, nil when unknown.
+    func progress(_ entry: PlaylistStore.Entry) -> Double? { study(entry).progress }
 
     func sidecarChanged() { revision += 1 }
 

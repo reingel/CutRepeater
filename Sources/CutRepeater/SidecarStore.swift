@@ -20,6 +20,15 @@ struct Sidecar: Codable {
     var subtitleSource: String?
 }
 
+extension Sidecar {
+    /// The sentence the saved position is in (from 1) and how many there are; nil before it was split.
+    var savedSentence: (number: Int, count: Int)? {
+        guard !cuts.isEmpty || edited else { return nil }
+        let p = position ?? 0
+        return (cuts.filter { $0 <= p }.count + 1, cuts.count + 1)
+    }
+}
+
 enum SidecarStore {
     static func load(for source: MediaSource) -> Sidecar? {
         guard let data = try? Data(contentsOf: source.sidecarURL) else { return nil }
